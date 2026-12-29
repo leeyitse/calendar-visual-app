@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="116" fill="#5B4CE6"/>
+  <rect x="96" y="122" width="320" height="288" rx="56" fill="#FFFFFF"/>
+  <rect x="96" y="122" width="320" height="90" rx="48" fill="#1E293B"/>
+  <rect x="96" y="170" width="320" height="42" fill="#1E293B"/>
+  <rect x="166" y="84" width="36" height="74" rx="18" fill="#E2E8F0"/>
+  <rect x="310" y="84" width="36" height="74" rx="18" fill="#E2E8F0"/>
+  <text x="256" y="352" text-anchor="middle" fill="#0F172A" font-family="Noto Sans TC, Noto Sans CJK TC, sans-serif" font-size="132" font-weight="800">29</text>
+</svg>

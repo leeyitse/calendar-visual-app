@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="今日行程 — 手機優先的行事曆 PWA，支援清爽卡片淺色模式與戰情室深色模式。" />
+  <meta name="theme-color" content="#5B4CE6" id="meta-theme-color" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="今日行程" />
+  <title>今日行程 — 手機行事曆</title>
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- 主內容區 -->
+    <main class="main-content" id="main-content" aria-live="polite"></main>
+
+    <!-- 固定底部導覽列：今日、月曆、搜尋、設定 -->
+    <nav class="bottom-nav" aria-label="主要導覽">
+      <div class="bottom-nav-inner">
+        <button
+          type="button"
+          class="nav-btn"
+          id="nav-today"
+          data-tab="today"
+          aria-current="page"
+        >
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <polyline points="12 7 12 12 15.5 14"></polyline>
+            </svg>
+          </span>
+          <span class="nav-label">今日</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-btn"
+          id="nav-calendar"
+          data-tab="calendar"
+        >
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="17" rx="3"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+          </span>
+          <span class="nav-label">月曆</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-btn"
+          id="nav-search"
+          data-tab="search"
+        >
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7.5"></circle>
+              <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+            </svg>
+          </span>
+          <span class="nav-label">搜尋</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-btn"
+          id="nav-settings"
+          data-tab="settings"
+        >
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="7" x2="20" y2="7"></line>
+              <line x1="4" y1="12" x2="20" y2="12"></line>
+              <line x1="4" y1="17" x2="20" y2="17"></line>
+              <circle cx="9" cy="7" r="2" fill="currentColor"></circle>
+              <circle cx="15" cy="12" r="2" fill="currentColor"></circle>
+              <circle cx="11" cy="17" r="2" fill="currentColor"></circle>
+            </svg>
+          </span>
+          <span class="nav-label">設定</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- 行程唯讀詳情抽屜 -->
+    <div class="sheet-backdrop" id="detail-backdrop" hidden>
+      <div
+        class="detail-sheet"
+        id="detail-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="detail-title"
+      ></div>
+    </div>
+
+    <!-- 輕量回饋提示 -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
