@@ -1,4 +1,5 @@
-const CACHE_NAME = 'neon-calendar-pages-v20261229-2';
+const CACHE_PREFIX = 'neon-calendar-';
+const CACHE_NAME = 'neon-calendar-pages-v20261229-3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -29,7 +30,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       )
     )
@@ -40,14 +41,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  // 絕不快取第三方或 Google API 回應，只處理同源介面檔案
-  if (url.origin !== self.location.origin) return;
+  // 僅處理同源且屬於本 App scope 內的請求，絕不干擾同網域其他 PWA 或 Google API
+  const scopePath = new URL(self.registration.scope).pathname;
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(scopePath)) {
+    return;
+  }
 
-  // 網路優先並更新快取，離線時自動回退至快取或主頁，確保可安裝與離線開啟
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((response) => {
-        if (response && response.status === 200) {
+        if (response && response.status === 200 && response.type === 'basic') {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }

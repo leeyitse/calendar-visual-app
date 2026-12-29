@@ -2676,7 +2676,16 @@ document.addEventListener('click', (e) => {
     state.calendarYear = demoNow.year;
     state.calendarMonth = demoNow.month - 1;
     if ('caches' in window) {
-      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).catch(() => {});
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => k.startsWith('neon-calendar-'))
+              .map((k) => caches.delete(k))
+          )
+        )
+        .catch(() => {});
     }
     revokeAccessToken(tokenToRevoke);
     render();
