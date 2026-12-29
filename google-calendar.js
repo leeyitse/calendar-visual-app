@@ -12,11 +12,10 @@ import { APP_CONFIG, isGoogleClientConfigured } from './config.js';
 export const CALENDAR_API_BASE = 'https://www.googleapis.com/calendar/v3';
 export const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 
+const CANCELLED_TITLE_RE = /^\s*(?:\[\s*)?(?:canceled|cancelled|已取消)(?:\s*\])?\s*(?:[:：\-－]|\s|$)/i;
+
 let gisLoadPromise = null;
 
-/**
- * 透過自訂錯誤類別將技術細節留在內部，畫面只顯示白話繁體中文
- */
 export class CalendarAuthError extends Error {
   constructor(code, userMessage) {
     super(userMessage);
@@ -24,6 +23,10 @@ export class CalendarAuthError extends Error {
     this.code = code;
     this.userMessage = userMessage;
   }
+}
+
+export function isCancelledTitle(title) {
+  return CANCELLED_TITLE_RE.test(String(title || ''));
 }
 
 /* ==========================================================================
@@ -153,20 +156,19 @@ export function classifyCalendar(cal) {
     defaultSelected,
     defaultReminders: Array.isArray(cal.defaultReminders) ? cal.defaultReminders : [],
     description: msi
-      ? '公司工作行事曆（永遠唯讀鎖定，不提供編輯入口）'
+      ? '公司工作・永遠唯讀'
       : holiday
-        ? '國定假日與連假標示（唯讀）'
+        ? '國定假日'
         : primary
-          ? 'Google 帳號主要行事曆（唯讀檢視）'
+          ? '個人主要行事曆'
           : family
-            ? '家庭共用行事曆（唯讀檢視）'
-            : 'Google 行事曆來源（唯讀檢視）',
+            ? '家庭共用'
+            : 'Google 行事曆',
   };
 }
 
 export function computeDefaultSelectedIds(calendars) {
-  const matched = calendars.filter((c) => c.defaultSelected).map((c) => c.id);
-  return matched;
+  return calendars.filter((c) => c.defaultSelected).map((c) => c.id);
 }
 
 /* ==========================================================================
@@ -213,16 +215,18 @@ export function formatReminderLabel(itemReminders, calendarDefaultReminders = []
 }
 
 export function normalizeGoogleEvent(item, calendarMeta) {
-  // 1. 略過已取消事件
+  // 1. 略過 Google 狀態取消或標題以 Canceled:/Cancelled:/已取消 開頭的事件
   if (!item || item.status === 'cancelled') return [];
+  const rawTitle = String(item.summary || '').trim();
+  if (isCancelledTitle(rawTitle)) return [];
 
-  const title = String(item.summary || '').trim() || '（無標題行程）';
-  const location = String(item.location || '').trim() || '未填寫地點';
+  const title = rawTitle || '（無標題行程）';
+  const location = String(item.location || '').trim();
   const notes = stripHtmlToPlainText(item.description || '');
   const isRecurring = Boolean(item.recurringEventId);
   const baseId = `${calendarMeta.id}::${item.id || `${title}-${item.start?.date || item.start?.dateTime || ''}`}`;
 
-  // 2. 全天事件（Google Calendar end.date 為排除日，需正確展開至每一天）
+  // 2. 全天事件（Google Calendar end.date 為排除日，正確展開至每一天）
   if (item.start?.date) {
     const startDate = item.start.date;
     const rawEndDate = item.end?.date || addDaysToDateStr(startDate, 1);
@@ -275,7 +279,6 @@ export function normalizeGoogleEvent(item, calendarMeta) {
       endTimeStr = '24:00';
       endMin = 24 * 60;
     } else if (endMin <= startParts.minutesFromMidnight) {
-      // 零分鐘或異常起訖保護，至少保留 15 分鐘可視長度
       endMin = Math.min(24 * 60, startParts.minutesFromMidnight + 15);
       const hh = String(Math.floor(endMin / 60)).padStart(2, '0');
       const mm = String(endMin % 60).padStart(2, '0');
@@ -310,7 +313,7 @@ export function normalizeGoogleEvent(item, calendarMeta) {
 }
 
 /* ==========================================================================
-   Google Identity Services 載入與唯讀授權
+   Google Identity Services 載入、靜默續期與唯讀授權
    ========================================================================== */
 
 export function loadGoogleIdentityScript() {
@@ -389,6 +392,57 @@ export async function requestReadOnlyAccessToken({ prompt = 'consent', config = 
   });
 }
 
+/**
+ * 嘗試以 Google Identity Services 靜默續期（prompt: ''），失敗時靜默回傳 null，不跳錯或彈提示
+ */
+export async function trySilentReadOnlyToken({ config = APP_CONFIG, timeoutMs = 4500 } = {}) {
+  if (!isGoogleClientConfigured(config)) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+  try {
+    await loadGoogleIdentityScript();
+  } catch {
+    return null;
+  }
+
+  if (!window.google?.accounts?.oauth2?.initTokenClient) return null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => finish(null), timeoutMs);
+
+    try {
+      const tokenClient = window.google.accounts.oauth2.initTokenClient({
+        client_id: config.googleClientId,
+        scope: config.googleScope, // 嚴格鎖定為 calendar.readonly
+        callback: (response) => {
+          if (!response || response.error || !response.access_token) {
+            finish(null);
+            return;
+          }
+          const expiresInSec = Number(response.expires_in) || 3500;
+          finish({
+            accessToken: response.access_token,
+            expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000,
+          });
+        },
+        error_callback: () => finish(null),
+      });
+
+      tokenClient.requestAccessToken({ prompt: '' });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 export function revokeAccessToken(accessToken) {
   if (!accessToken) return Promise.resolve();
   return new Promise((resolve) => {
@@ -423,7 +477,7 @@ async function fetchGoogleReadOnlyJson(url, accessToken) {
   }
 
   if (response.status === 401 || response.status === 403) {
-    throw new CalendarAuthError('AUTH_EXPIRED', 'Google 登入授權已過期，請重新登入以更新行程。');
+    throw new CalendarAuthError('AUTH_EXPIRED', 'Google 登入已過期，請重新登入以更新行程。');
   }
 
   if (!response.ok) {
@@ -464,7 +518,7 @@ export async function fetchEventsForCalendar(accessToken, calendarMeta, syncWind
 
   do {
     const params = new URLSearchParams({
-      singleEvents: 'true', // 展開週期事件
+      singleEvents: 'true',
       orderBy: 'startTime',
       showDeleted: 'false',
       timeZone: APP_CONFIG.timeZone,

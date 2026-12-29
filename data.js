@@ -17,7 +17,7 @@ export const CALENDAR_SOURCES = [
     shortLabel: 'MSI',
     colorKey: 'msi',
     readOnlyLocked: true,
-    description: '公司工作行事曆（永遠唯讀鎖定，不提供編輯入口）',
+    description: '公司工作・永遠唯讀',
   },
   {
     id: 'family',
@@ -25,7 +25,7 @@ export const CALENDAR_SOURCES = [
     shortLabel: '家庭',
     colorKey: 'family',
     readOnlyLocked: false,
-    description: '家人聚餐、接送與家庭共同活動',
+    description: '家庭共用',
   },
   {
     id: 'personal',
@@ -33,7 +33,7 @@ export const CALENDAR_SOURCES = [
     shortLabel: '個人',
     colorKey: 'personal',
     readOnlyLocked: false,
-    description: '個人預約、運動與生活待辦',
+    description: '個人主要行事曆',
   },
   {
     id: 'holiday',
@@ -41,7 +41,7 @@ export const CALENDAR_SOURCES = [
     shortLabel: '假日',
     colorKey: 'holiday',
     readOnlyLocked: true,
-    description: '國定假日與連假標示',
+    description: '國定假日',
   },
 ];
 
