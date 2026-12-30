@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="description" content="今日行程 — 手機優先的行事曆 PWA，支援清爽卡片淺色模式與戰情室深色模式。" />
-  <meta name="theme-color" content="#5B4CE6" id="meta-theme-color" />
+  <meta name="description" content="今日行程 — 手機優先的行事曆 PWA，支援清爽柔和淺色模式與戰情室深色模式。" />
+  <meta name="theme-color" content="#EDF1F6" id="meta-theme-color" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="今日行程" />
@@ -27,6 +27,17 @@
   <div class="app-shell" id="app-shell">
     <!-- 主內容區 -->
     <main class="main-content" id="main-content" aria-live="polite"></main>
+
+    <!-- 右下角紅色圓形同步按鈕（淺色柔和版專用；唯讀同步，不新增行程） -->
+    <button
+      type="button"
+      class="sync-fab"
+      id="sync-fab"
+      data-action="fab-sync"
+      aria-label="同步 Google 日曆（唯讀）"
+    >
+      <span class="sync-fab-label" id="sync-fab-label">同步</span>
+    </button>
 
     <!-- 固定底部導覽列：今日、月曆、搜尋、設定 -->
     <nav class="bottom-nav" aria-label="主要導覽">

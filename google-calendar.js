@@ -349,98 +349,87 @@ export function loadGoogleIdentityScript() {
   return gisLoadPromise;
 }
 
-export async function requestReadOnlyAccessToken({ prompt = 'consent', config = APP_CONFIG } = {}) {
+/**
+ * 背景預載 GIS script（不會開任何視窗，確保使用者點擊同步／登入時能同步觸發，不被 Chrome 封鎖彈出視窗）
+ */
+export function preloadGoogleIdentityScript(config = APP_CONFIG) {
+  if (!isGoogleClientConfigured(config)) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  loadGoogleIdentityScript().catch(() => {
+    // 離線或受限環境略過，等使用者點擊時再處理
+  });
+}
+
+/**
+ * 嚴格在「使用者點擊」時觸發授權：
+ * - 若 preferSilent = true，先以 prompt: '' 嘗試沿用既有 Google 登入狀態（免跳同意頁）
+ * - 絕不在頁面載入或背景自動呼叫 requestAccessToken，避免觸發 Chrome 封鎖彈出式視窗警示
+ * - 權限永遠只申請 https://www.googleapis.com/auth/calendar.readonly
+ */
+export async function requestReadOnlyAccessToken({
+  prompt = 'consent',
+  preferSilent = false,
+  config = APP_CONFIG,
+} = {}) {
   if (!isGoogleClientConfigured(config)) {
     throw new CalendarAuthError('NOT_CONFIGURED', '尚未設定 Google 登入，請先於設定檔填入設定值。');
   }
 
-  await loadGoogleIdentityScript();
+  if (!window.google?.accounts?.oauth2?.initTokenClient) {
+    await loadGoogleIdentityScript();
+  }
 
   if (!window.google?.accounts?.oauth2?.initTokenClient) {
     throw new CalendarAuthError('GIS_UNAVAILABLE', 'Google 登入服務暫時無法使用，請稍後再試。');
   }
 
-  return new Promise((resolve, reject) => {
-    try {
-      const tokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: config.googleClientId,
-        scope: config.googleScope, // 嚴格鎖定為 calendar.readonly
-        callback: (response) => {
-          if (!response || response.error || !response.access_token) {
-            if (response?.error === 'access_denied') {
-              reject(new CalendarAuthError('CANCELLED', '已取消 Google 登入，畫面維持原樣。'));
+  const runTokenRequest = (promptMode) =>
+    new Promise((resolve, reject) => {
+      try {
+        const tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: config.googleClientId,
+          scope: config.googleScope, // 嚴格鎖定為 calendar.readonly
+          callback: (response) => {
+            if (!response || response.error || !response.access_token) {
+              const errCode = response?.error || 'auth_failed';
+              if (errCode === 'access_denied') {
+                reject(new CalendarAuthError('CANCELLED', '已取消 Google 登入，畫面維持原樣。'));
+                return;
+              }
+              if (
+                promptMode === '' &&
+                (errCode === 'interaction_required' ||
+                  errCode === 'consent_required' ||
+                  errCode === 'login_required')
+              ) {
+                reject(new CalendarAuthError('NEEDS_INTERACTION', '請重新點選「重新登入」確認 Google 帳號。'));
+                return;
+              }
+              reject(new CalendarAuthError('AUTH_FAILED', '無法完成 Google 登入，請稍後再試一次。'));
               return;
             }
-            reject(new CalendarAuthError('AUTH_FAILED', '無法完成 Google 登入，請稍後再試一次。'));
-            return;
-          }
-          const expiresInSec = Number(response.expires_in) || 3500;
-          resolve({
-            accessToken: response.access_token,
-            expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000,
-          });
-        },
-        error_callback: () => {
-          reject(new CalendarAuthError('POPUP_CLOSED', '登入視窗已關閉，尚未完成 Google 登入。'));
-        },
-      });
+            const expiresInSec = Number(response.expires_in) || 3500;
+            resolve({
+              accessToken: response.access_token,
+              expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000,
+            });
+          },
+          error_callback: (err) => {
+            if (err?.type === 'popup_failed_to_open') {
+              reject(new CalendarAuthError('POPUP_BLOCKED', '瀏覽器擋住了登入視窗，請再點一次「重新登入」。'));
+              return;
+            }
+            reject(new CalendarAuthError('POPUP_CLOSED', '登入視窗已關閉，尚未完成 Google 登入。'));
+          },
+        });
 
-      tokenClient.requestAccessToken({ prompt });
-    } catch {
-      reject(new CalendarAuthError('AUTH_FAILED', '無法啟動 Google 登入視窗，請稍後再試。'));
-    }
-  });
-}
+        tokenClient.requestAccessToken({ prompt: promptMode });
+      } catch {
+        reject(new CalendarAuthError('AUTH_FAILED', '無法啟動 Google 登入視窗，請稍後再試。'));
+      }
+    });
 
-/**
- * 嘗試以 Google Identity Services 靜默續期（prompt: ''），失敗時靜默回傳 null，不跳錯或彈提示
- */
-export async function trySilentReadOnlyToken({ config = APP_CONFIG, timeoutMs = 4500 } = {}) {
-  if (!isGoogleClientConfigured(config)) return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-
-  try {
-    await loadGoogleIdentityScript();
-  } catch {
-    return null;
-  }
-
-  if (!window.google?.accounts?.oauth2?.initTokenClient) return null;
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(val);
-    };
-
-    const timer = setTimeout(() => finish(null), timeoutMs);
-
-    try {
-      const tokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: config.googleClientId,
-        scope: config.googleScope, // 嚴格鎖定為 calendar.readonly
-        callback: (response) => {
-          if (!response || response.error || !response.access_token) {
-            finish(null);
-            return;
-          }
-          const expiresInSec = Number(response.expires_in) || 3500;
-          finish({
-            accessToken: response.access_token,
-            expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000,
-          });
-        },
-        error_callback: () => finish(null),
-      });
-
-      tokenClient.requestAccessToken({ prompt: '' });
-    } catch {
-      finish(null);
-    }
-  });
+  return runTokenRequest(preferSilent ? '' : prompt);
 }
 
 export function revokeAccessToken(accessToken) {

@@ -10,8 +10,8 @@ import {
   getTaipeiParts,
   addDaysToDateStr,
   computeDefaultSelectedIds,
+  preloadGoogleIdentityScript,
   requestReadOnlyAccessToken,
-  trySilentReadOnlyToken,
   revokeAccessToken,
   fetchCalendarList,
   fetchAllSelectedEvents,
@@ -24,7 +24,7 @@ const WEEKDAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
 const COLOR_ORDER = ['msi', 'family', 'personal', 'holiday'];
 
 const DEFAULT_PREFS = {
-  theme: 'light', // A 清爽卡片版為預設淺色模式
+  theme: 'light', // A 柔和浮雕淺色版（預設）
   listMode: 'card', // 預設區塊式，可切換條列式
   demoEnabledSources: {
     msi: true,
@@ -172,8 +172,9 @@ const state = {
   accessToken: null,
   tokenExpiresAt: 0,
   isSyncing: false,
-  isSilentRenewing: false,
-  authExpired: false,
+  // 有快取但記憶體尚未持有效 token 時，標示需續期；絕不在 onload 自動彈出視窗
+  authExpired: Boolean(initialCache),
+  needsExplicitConsent: false,
   isOffline: typeof navigator !== 'undefined' && navigator.onLine === false,
   googleSyncedAt: initialCache?.syncedAt || '',
   googleCalendars: initialCache?.calendars || [],
@@ -206,14 +207,24 @@ const dom = {
   detailSheet: document.getElementById('detail-sheet'),
   toast: document.getElementById('toast'),
   metaThemeColor: document.getElementById('meta-theme-color'),
+  syncFab: document.getElementById('sync-fab'),
+  syncFabLabel: document.getElementById('sync-fab-label'),
 };
 
 let toastTimer = null;
 let pointerStart = null;
+let lastRenderedTopSegIdx = 0; // 用於 Week/Month 滑塊彈簧過渡
+let lastRenderedListIdx = state.prefs.listMode === 'list' ? 1 : 0;
+let shouldRollStats = true;
+let statRafIds = [];
 
 /* ==========================================================================
    日期、空檔與格式化工具
    ========================================================================== */
+
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
 
 function toMinutes(hhmm) {
   if (hhmm === '24:00') return 24 * 60;
@@ -224,6 +235,12 @@ function toMinutes(hhmm) {
 function parseDateParts(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return { y, m, d };
+}
+
+function getWeekdayName(dateStr) {
+  const { y, m, d } = parseDateParts(dateStr);
+  const dt = new Date(y, m - 1, d);
+  return `星期${WEEKDAY_NAMES[dt.getDay()]}`;
 }
 
 function formatDateHeading(dateStr) {
@@ -244,11 +261,6 @@ function formatSyncedTimestamp(isoStr) {
   return `${parts.month}/${parts.day} ${parts.timeStr}`;
 }
 
-function formatSyncedTimeOnly(isoStr) {
-  if (!isoStr) return MOCK_NOW.syncTimeLabel;
-  return getTaipeiParts(isoStr).timeStr;
-}
-
 function formatTimeRange(evt) {
   if (evt.allDay) return '全天';
   if (evt.crossDayNote) return `${evt.start}–24:00`;
@@ -263,9 +275,6 @@ function formatDurationLabel(minutes) {
   return m === 0 ? `${h} 小時` : `${h} 小時 ${m} 分鐘`;
 }
 
-/**
- * 空檔人性化格式化：60 分鐘以上以「X 小時 / X.5 小時」呈現，未滿一小時用「X 分鐘」
- */
 function formatGapFriendly(minutes) {
   if (minutes < 60) return `${minutes} 分鐘`;
   const hours = minutes / 60;
@@ -279,28 +288,31 @@ function formatGapFriendly(minutes) {
 function formatStatMaxGap(dayEvents, maxGap) {
   const timed = dayEvents.filter((e) => !e.allDay);
   if (timed.length === 0) {
-    return { text: '全天有空', unit: '' };
+    return { text: '全天有空', unit: '', numeric: null, decimals: 0 };
   }
   if (timed.length === 1) {
-    // 只有一場行程時，計算日間（08:00–22:00）前後最大連續空檔
     const e = timed[0];
     const before = Math.max(0, e.startMin - 8 * 60);
     const after = Math.max(0, 22 * 60 - e.endMin);
     const best = Math.max(before, after);
     if (best >= 60) {
       const h = Math.round((best / 60) * 10) / 10;
-      return { text: `${Number.isInteger(h) ? h : h.toFixed(1)}`, unit: '小時' };
+      const isInt = Number.isInteger(h);
+      return { text: isInt ? `${h}` : h.toFixed(1), unit: '小時', numeric: h, decimals: isInt ? 0 : 1 };
     }
-    return best > 0 ? { text: `${best}`, unit: '分' } : { text: '其餘有空', unit: '' };
+    return best > 0
+      ? { text: `${best}`, unit: '分', numeric: best, decimals: 0 }
+      : { text: '其餘有空', unit: '', numeric: null, decimals: 0 };
   }
   if (maxGap <= 0) {
-    return { text: '無空檔', unit: '' };
+    return { text: '無空檔', unit: '', numeric: null, decimals: 0 };
   }
   if (maxGap >= 60 && maxGap % 30 === 0) {
     const h = maxGap / 60;
-    return { text: Number.isInteger(h) ? `${h}` : h.toFixed(1), unit: '小時' };
+    const isInt = Number.isInteger(h);
+    return { text: isInt ? `${h}` : h.toFixed(1), unit: '小時', numeric: h, decimals: isInt ? 0 : 1 };
   }
-  return { text: `${maxGap}`, unit: '分' };
+  return { text: `${maxGap}`, unit: '分', numeric: maxGap, decimals: 0 };
 }
 
 function getWeekDatesFor(baseDateStr) {
@@ -309,6 +321,14 @@ function getWeekDatesFor(baseDateStr) {
   const mondayOffset = (dt.getDay() + 6) % 7;
   const mondayStr = addDaysToDateStr(baseDateStr, -mondayOffset);
   return Array.from({ length: 7 }, (_, i) => addDaysToDateStr(mondayStr, i));
+}
+
+function diffDays(fromDateStr, toDateStr) {
+  const a = parseDateParts(fromDateStr);
+  const b = parseDateParts(toDateStr);
+  const msA = Date.UTC(a.y, a.m - 1, a.d);
+  const msB = Date.UTC(b.y, b.m - 1, b.d);
+  return Math.round((msB - msA) / 86400000);
 }
 
 function cleanLocation(loc) {
@@ -394,7 +414,6 @@ function getRawVisibleEvents() {
       ? state.googleEvents.filter((evt) => state.googleSelectedIds.includes(evt.source))
       : getDemoEventsNormalized();
 
-  // 隱藏任何以 Canceled:/Cancelled:/已取消 開頭的行程（含舊快取）
   return rawList.filter((evt) => !isCancelledTitle(evt.title));
 }
 
@@ -468,9 +487,6 @@ function getMergedEvents() {
   return merged;
 }
 
-/**
- * 分析指定日期的行程：重疊撞期、空檔與最大空檔
- */
 function analyzeDaySchedule(allEvents, dateStr) {
   const dayEvents = allEvents
     .filter((e) => e.date === dateStr)
@@ -544,9 +560,6 @@ function analyzeDaySchedule(allEvents, dateStr) {
   };
 }
 
-/**
- * 找下一場行程：優先今日尚未結束，若今天沒行程或已全結束，自動找明天或未來最近一筆
- */
 function findNextUpcomingEvent(allEvents, now) {
   const todayEvents = allEvents.filter((e) => e.date === now.date);
   const todayTimed = todayEvents.filter((e) => !e.allDay);
@@ -554,7 +567,9 @@ function findNextUpcomingEvent(allEvents, now) {
   const todayUpcoming = todayTimed.find((e) => e.startMin >= now.minutesFromMidnight);
   if (todayUpcoming) return { event: todayUpcoming, isFutureDay: false };
 
-  const todayOngoing = todayTimed.find((e) => e.startMin <= now.minutesFromMidnight && now.minutesFromMidnight < e.endMin);
+  const todayOngoing = todayTimed.find(
+    (e) => e.startMin <= now.minutesFromMidnight && now.minutesFromMidnight < e.endMin
+  );
   if (todayOngoing) return { event: todayOngoing, isFutureDay: false };
 
   const todayAllDay = todayEvents.find((e) => e.allDay);
@@ -570,11 +585,13 @@ function getHeroHeadline(evt, now, isFutureDay) {
   if (!evt) return { kicker: '下一場行程', primary: '近期無行程' };
 
   if (isFutureDay) {
+    const daysAway = diffDays(now.date, evt.date);
     const tomorrowStr = addDaysToDateStr(now.date, 1);
     const dayPrefix = evt.date === tomorrowStr ? '明天' : formatShortDate(evt.date);
     const timePart = evt.allDay ? '全天' : evt.start;
+    const kicker = daysAway === 1 ? '下一場 · 明天' : `下一場 · ${daysAway} 天後`;
     return {
-      kicker: '今日無後續行程・下一場',
+      kicker,
       primary: `${dayPrefix} ${timePart}`,
     };
   }
@@ -645,42 +662,15 @@ function computeWeeklyBusyness(allEvents, todayDateStr) {
 }
 
 /* ==========================================================================
-   Google 登入、靜默續期、同步與登出流程（嚴格唯讀 calendar.readonly）
+   Google 登入、不彈阻擋視窗續期、同步與登出（嚴格唯讀 calendar.readonly）
    ========================================================================== */
 
 function hasValidToken() {
   return Boolean(state.accessToken && Date.now() < state.tokenExpiresAt);
 }
 
-async function attemptSilentRenewalAndSync() {
-  if (state.isSilentRenewing || state.isSyncing) return false;
-  if (!state.googleConfigured || state.isOffline) return false;
-
-  state.isSilentRenewing = true;
-  render();
-
-  const tokenRes = await trySilentReadOnlyToken({ config: APP_CONFIG });
-  state.isSilentRenewing = false;
-
-  if (tokenRes && tokenRes.accessToken) {
-    state.accessToken = tokenRes.accessToken;
-    state.tokenExpiresAt = tokenRes.expiresAt;
-    state.authExpired = false;
-    await syncGoogleCalendars({ keepExistingSelection: true, allowSilentRetry: false, silentToast: true });
-    return true;
-  }
-
-  state.authExpired = true;
-  render();
-  return false;
-}
-
-async function syncGoogleCalendars({ keepExistingSelection = true, allowSilentRetry = true, silentToast = false } = {}) {
+async function syncGoogleCalendars({ keepExistingSelection = true } = {}) {
   if (!hasValidToken()) {
-    if (allowSilentRetry && !state.isOffline) {
-      const renewed = await attemptSilentRenewalAndSync();
-      if (renewed) return true;
-    }
     state.authExpired = true;
     render();
     return false;
@@ -710,6 +700,7 @@ async function syncGoogleCalendars({ keepExistingSelection = true, allowSilentRe
     state.googleEvents = events;
     state.googleSyncedAt = syncedAt;
     state.authExpired = false;
+    state.needsExplicitConsent = false;
     state.isOffline = false;
     state.searchSource = 'all';
 
@@ -725,21 +716,15 @@ async function syncGoogleCalendars({ keepExistingSelection = true, allowSilentRe
       events,
     });
 
-    if (!silentToast) {
-      showToast(`已同步 ${events.length} 筆行程`);
-    }
+    shouldRollStats = true;
+    showToast(`已同步 ${events.length} 筆行程`);
     return true;
   } catch (err) {
     if (err instanceof CalendarAuthError && err.code === 'AUTH_EXPIRED') {
       state.accessToken = null;
       state.tokenExpiresAt = 0;
-      state.isSyncing = false;
-      if (allowSilentRetry && !state.isOffline) {
-        const renewed = await attemptSilentRenewalAndSync();
-        if (renewed) return true;
-      }
       state.authExpired = true;
-      render();
+      showToast('登入已過期，請點「重新登入」');
       return false;
     }
 
@@ -756,9 +741,17 @@ async function syncGoogleCalendars({ keepExistingSelection = true, allowSilentRe
   }
 }
 
-async function handleGoogleLogin({ prompt = 'consent' } = {}) {
+/**
+ * 僅由使用者明確點擊觸發（確保 Chrome 不會封鎖彈出式視窗）
+ * - preferSilent = true 時，用 prompt: '' 嘗試直接沿用既有 Google 登入狀態
+ */
+async function handleGoogleLogin({ preferSilent = false } = {}) {
   if (!state.googleConfigured) {
     showToast('尚未設定 Google 登入，請先於 config.js 填入設定值');
+    return;
+  }
+  if (state.isOffline) {
+    showToast('目前離線，請恢復連線後再同步');
     return;
   }
 
@@ -766,24 +759,61 @@ async function handleGoogleLogin({ prompt = 'consent' } = {}) {
   render();
 
   try {
-    const tokenRes = await requestReadOnlyAccessToken({ prompt, config: APP_CONFIG });
+    const tokenRes = await requestReadOnlyAccessToken({
+      prompt: 'consent',
+      preferSilent: preferSilent && !state.needsExplicitConsent,
+      config: APP_CONFIG,
+    });
     state.accessToken = tokenRes.accessToken;
     state.tokenExpiresAt = tokenRes.expiresAt;
     state.authExpired = false;
+    state.needsExplicitConsent = false;
     state.isOffline = false;
     await syncGoogleCalendars({
       keepExistingSelection: state.dataMode === 'google' && state.googleSelectedIds.length > 0,
-      allowSilentRetry: false,
     });
   } catch (err) {
     state.isSyncing = false;
-    const msg =
-      err instanceof CalendarAuthError
-        ? err.userMessage
-        : '無法完成 Google 登入，請稍後再試。';
-    showToast(msg);
+    if (err instanceof CalendarAuthError && err.code === 'NEEDS_INTERACTION') {
+      state.needsExplicitConsent = true;
+      state.authExpired = true;
+      showToast('請再點一次「重新登入」確認 Google 帳號');
+    } else {
+      const msg =
+        err instanceof CalendarAuthError
+          ? err.userMessage
+          : '無法完成 Google 登入，請稍後再試。';
+      showToast(msg);
+    }
     render();
   }
+}
+
+/**
+ * 紅色圓鈕「同步」點擊行為（永遠唯讀，絕不新增行程）
+ */
+function handleFabSyncClick() {
+  if (state.isSyncing) return;
+  if (!state.googleConfigured) {
+    state.activeTab = 'settings';
+    render();
+    showToast('尚未設定 Google 登入');
+    return;
+  }
+  if (state.isOffline) {
+    showToast('目前離線，顯示上次快取資料');
+    return;
+  }
+  if (state.dataMode === 'google' && hasValidToken()) {
+    syncGoogleCalendars({ keepExistingSelection: true });
+    return;
+  }
+  if (state.dataMode === 'google') {
+    // 使用者主動點同步：先用 prompt: '' 嘗試不跳同意頁直接續期
+    handleGoogleLogin({ preferSilent: true });
+    return;
+  }
+  handleGoogleLogin({ preferSilent: false });
 }
 
 async function handleGoogleSignOut() {
@@ -791,6 +821,7 @@ async function handleGoogleSignOut() {
   state.accessToken = null;
   state.tokenExpiresAt = 0;
   state.authExpired = false;
+  state.needsExplicitConsent = false;
   state.dataMode = 'demo';
   state.googleSyncedAt = '';
   state.googleCalendars = [];
@@ -806,6 +837,7 @@ async function handleGoogleSignOut() {
   state.selectedDate = demoNow.date;
   state.calendarYear = demoNow.year;
   state.calendarMonth = demoNow.month - 1;
+  shouldRollStats = true;
 
   render();
   await revokeAccessToken(tokenToRevoke);
@@ -908,15 +940,87 @@ function renderThemeQuickBtn() {
 }
 
 /**
- * 精簡單列狀態條（同步狀態／登入過期／未登入皆縮成一列，不用整塊大卡）
+ * 淺色版專用：照示意圖的頂部控制列（Week / Month 彈簧滑塊 + 圓形搜尋鈕 + 深色切換）
+ */
+function renderLightSoftTopBar(activeMode) {
+  const activeIdx = activeMode === 'calendar' ? 1 : 0;
+  return `
+    <div class="soft-topbar">
+      <div
+        class="soft-seg-switch"
+        id="top-seg-switch"
+        role="tablist"
+        aria-label="檢視切換"
+        data-active-idx="${activeIdx}"
+      >
+        <span class="soft-seg-thumb" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="soft-seg-btn"
+          role="tab"
+          aria-selected="${activeIdx === 0}"
+          data-action="switch-tab"
+          data-tab="today"
+        >今日</button>
+        <button
+          type="button"
+          class="soft-seg-btn"
+          role="tab"
+          aria-selected="${activeIdx === 1}"
+          data-action="switch-tab"
+          data-tab="calendar"
+        >月曆</button>
+      </div>
+
+      <div class="soft-topbar-right">
+        <button
+          type="button"
+          class="soft-circle-btn"
+          data-action="switch-tab"
+          data-tab="search"
+          aria-label="搜尋行程"
+        >
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+          </svg>
+        </button>
+        ${renderThemeQuickBtn()}
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * 淺色版專用：大日期數字＋星期＋年月＋紅色「今天」標記
+ */
+function renderLightSoftDateHero(dateStr, todayDateStr) {
+  const { y, m, d } = parseDateParts(dateStr);
+  const weekday = getWeekdayName(dateStr);
+  const isToday = dateStr === todayDateStr;
+
+  return `
+    <header class="soft-date-hero">
+      <div class="soft-big-day" aria-hidden="true">${d}</div>
+      <div class="soft-date-meta">
+        <h1 class="soft-weekday-title">${escapeHtml(weekday)}</h1>
+        <div class="soft-year-month">${y} 年 ${m} 月</div>
+        ${isToday ? `<span class="soft-today-badge">今天</span>` : ''}
+      </div>
+    </header>
+  `;
+}
+
+/**
+ * 精簡單列同步／登入狀態條（不彈窗、不放整片粉紅大卡）
  */
 function renderCompactSyncStrip() {
-  if (state.isSyncing || state.isSilentRenewing) {
+  if (state.isSyncing) {
     return `
       <div class="sync-strip" role="status">
         <span class="sync-strip-left">
           <span class="sync-dot is-warn" aria-hidden="true"></span>
-          <span>正在更新 Google 日曆…</span>
+          <span>正在同步 Google 日曆…</span>
         </span>
       </div>
     `;
@@ -928,7 +1032,7 @@ function renderCompactSyncStrip() {
         <div class="sync-strip" role="status">
           <span class="sync-strip-left">
             <span class="sync-dot is-warn" aria-hidden="true"></span>
-            <span>離線快取 · 資料時間 ${escapeHtml(formatSyncedTimestamp(state.googleSyncedAt))}</span>
+            <span>離線快取 · ${escapeHtml(formatSyncedTimestamp(state.googleSyncedAt))}</span>
           </span>
         </div>
       `;
@@ -936,12 +1040,12 @@ function renderCompactSyncStrip() {
 
     if (state.authExpired || !hasValidToken()) {
       return `
-        <div class="sync-strip is-expired" role="alert">
+        <div class="sync-strip is-expired" role="status">
           <span class="sync-strip-left">
             <span class="sync-dot is-alert" aria-hidden="true"></span>
-            <span>登入已過期 · 顯示 ${escapeHtml(formatSyncedTimestamp(state.googleSyncedAt))} 快取</span>
+            <span>上次同步 ${escapeHtml(formatSyncedTimestamp(state.googleSyncedAt))} · 登入需續期</span>
           </span>
-          <button type="button" class="sync-strip-btn" data-action="google-login">重新登入</button>
+          <button type="button" class="sync-strip-btn" data-action="google-renew">重新登入</button>
         </div>
       `;
     }
@@ -982,8 +1086,10 @@ function renderCompactSyncStrip() {
 
 function renderViewToggle() {
   const mode = state.prefs.listMode;
+  const activeIdx = mode === 'list' ? 1 : 0;
   return `
-    <div class="view-toggle" role="group" aria-label="清單顯示方式">
+    <div class="view-toggle" role="group" aria-label="清單顯示方式" data-active-idx="${activeIdx}">
+      <span class="view-toggle-thumb" aria-hidden="true"></span>
       <button
         type="button"
         class="view-toggle-btn"
@@ -1002,13 +1108,6 @@ function renderViewToggle() {
   `;
 }
 
-/**
- * 卡片顏色分層：
- * - 左側來源色粗條 + 同色淡底
- * - 時間用來源色大字（timeline 模式由左側時間欄呈現，卡片右上放精簡次要標籤）
- * - 標題深黑／純白粗體最醒目
- * - 地點淺灰小字，無地點完全不顯示
- */
 function renderEventCard(evt, { showDate = false, inTimeline = false, isPast = false } = {}) {
   const ck = evt.primaryColorKey;
   const classes = ['event-card', `tint-${ck}`];
@@ -1168,7 +1267,7 @@ function renderConflictBanners(conflicts) {
 }
 
 /* ==========================================================================
-   四頁渲染函式（手機單欄、桌機寬版多欄／雙欄）
+   四頁渲染函式（淺色採用柔和浮雕新風格；深色戰情版完全保留既有樣貌）
    ========================================================================== */
 
 function renderTodayPage(allEvents, now) {
@@ -1176,7 +1275,6 @@ function renderTodayPage(allEvents, now) {
   const analysis = analyzeDaySchedule(allEvents, now.date);
   const { events, conflicts, gapsAfterEventId, maxGap } = analysis;
 
-  // 下一場大卡：今天沒有後續行程時，自動顯示明天或最近一筆
   const { event: nextEvent, isFutureDay } = findNextUpcomingEvent(allEvents, now);
   const heroCopy = getHeroHeadline(nextEvent, now, isFutureDay);
 
@@ -1186,15 +1284,17 @@ function renderTodayPage(allEvents, now) {
     const metaParts = [formatTimeRange(nextEvent)];
     if (heroLoc) metaParts.push(heroLoc);
     if (nextEvent.reminder && nextEvent.reminder !== '未設定提醒') metaParts.push(nextEvent.reminder);
+    const ck = nextEvent.primaryColorKey;
 
     heroHtml = `
       <button
         type="button"
-        class="hero-card"
+        class="hero-card hero-src-${ck}"
+        style="--hero-accent: ${getAccentVar(ck)};"
         data-action="open-detail"
         data-event-id="${escapeHtml(nextEvent.id)}"
       >
-        <span class="hero-kicker">${escapeHtml(heroCopy.kicker)}</span>
+        <span class="hero-kicker time-color-${ck}">${escapeHtml(heroCopy.kicker)}</span>
         <div class="hero-countdown-big">${escapeHtml(heroCopy.primary)}</div>
         <h2 class="hero-title">${escapeHtml(nextEvent.title)}</h2>
         <div class="hero-meta-line">${escapeHtml(metaParts.join(' · '))}</div>
@@ -1215,7 +1315,7 @@ function renderTodayPage(allEvents, now) {
     `;
   } else {
     heroHtml = `
-      <div class="hero-card is-free">
+      <div class="hero-card is-free" style="--hero-accent: var(--src-personal);">
         <span class="hero-kicker">下一場行程</span>
         <div class="hero-countdown-big">近期全天有空</div>
         <div class="hero-meta-line">目前勾選的行事曆沒有即將到來的行程</div>
@@ -1223,26 +1323,29 @@ function renderTodayPage(allEvents, now) {
     `;
   }
 
-  // 精簡等高三張統計卡（沒行程時最大空檔顯示「全天有空」，不要 0 分）
   const gapStat = formatStatMaxGap(events, maxGap);
+  const gapNumericAttr =
+    gapStat.numeric !== null
+      ? `data-roll-target="${gapStat.numeric}" data-roll-decimals="${gapStat.decimals}"`
+      : '';
+
   const statsHtml = `
     <div class="card-grid stat-grid-compact" data-count="3plus" aria-label="今日行程摘要">
       <div class="stat-card" style="--stat-top-bar: #38BDF8;">
-        <div class="stat-value">${events.length}</div>
+        <div class="stat-value"><span class="stat-num" data-roll-target="${events.length}" data-roll-decimals="0">${events.length}</span></div>
         <div class="stat-label">今日行程</div>
       </div>
       <div class="stat-card" style="--stat-top-bar: #FB7185;">
-        <div class="stat-value ${conflicts.length > 0 ? 'is-conflict' : ''}">${conflicts.length}</div>
+        <div class="stat-value ${conflicts.length > 0 ? 'is-conflict' : ''}"><span class="stat-num" data-roll-target="${conflicts.length}" data-roll-decimals="0">${conflicts.length}</span></div>
         <div class="stat-label">撞期提醒</div>
       </div>
       <div class="stat-card" style="--stat-top-bar: #34D399;">
-        <div class="stat-value is-gap${gapStat.text.length >= 3 ? ' is-text' : ''}">${escapeHtml(gapStat.text)}${gapStat.unit ? `<span class="stat-unit">${escapeHtml(gapStat.unit)}</span>` : ''}</div>
+        <div class="stat-value is-gap${gapStat.text.length >= 3 ? ' is-text' : ''}"><span class="stat-num" ${gapNumericAttr}>${escapeHtml(gapStat.text)}</span>${gapStat.unit ? `<span class="stat-unit">${escapeHtml(gapStat.unit)}</span>` : ''}</div>
         <div class="stat-label">最大空檔</div>
       </div>
     </div>
   `;
 
-  // 深色戰情模式：本週忙碌程度
   let weeklyHtml = '';
   if (isDark) {
     const weekData = computeWeeklyBusyness(allEvents, now.date);
@@ -1293,7 +1396,6 @@ function renderTodayPage(allEvents, now) {
     `;
   }
 
-  // 今日時間軸：未來行程在前，已結束收合
   const upcomingToday = events.filter((e) => !isEventPast(e, now));
   const pastToday = events.filter((e) => isEventPast(e, now)).reverse();
 
@@ -1301,7 +1403,7 @@ function renderTodayPage(allEvents, now) {
   if (!events.length) {
     timelineBody = `
       <div class="empty-card is-compact">
-        <p class="empty-title">今天沒有安排行程</p>
+        <p class="empty-title">今天沒有安排行程・全天有空</p>
       </div>
     `;
   } else {
@@ -1366,20 +1468,28 @@ function renderTodayPage(allEvents, now) {
     timelineBody = `${upcomingHtml}${pastHtml}`;
   }
 
-  return `
-    <header class="page-header">
-      <div class="page-header-left">
-        <div class="page-date-row">
-          <span class="page-date">${escapeHtml(formatDateHeading(now.date))}</span>
-          ${isDark ? `<span class="mode-kicker">戰情模式</span>` : ''}
+  const headerHtml = isDark
+    ? `
+      <header class="page-header">
+        <div class="page-header-left">
+          <div class="page-date-row">
+            <span class="page-date">${escapeHtml(formatDateHeading(now.date))}</span>
+            <span class="mode-kicker">戰情模式</span>
+          </div>
+          <h1 class="page-title">今天行程</h1>
         </div>
-        <h1 class="page-title">今天行程</h1>
-      </div>
-      <div class="page-header-actions">
-        ${renderThemeQuickBtn()}
-      </div>
-    </header>
+        <div class="page-header-actions">
+          ${renderThemeQuickBtn()}
+        </div>
+      </header>
+    `
+    : `
+      ${renderLightSoftTopBar('today')}
+      ${renderLightSoftDateHero(now.date, now.date)}
+    `;
 
+  return `
+    ${headerHtml}
     ${renderCompactSyncStrip()}
 
     <div class="desktop-two-col today-layout">
@@ -1404,6 +1514,7 @@ function renderTodayPage(allEvents, now) {
 }
 
 function renderCalendarPage(allEvents, now) {
+  const isDark = state.prefs.theme === 'dark';
   const year = state.calendarYear;
   const month = state.calendarMonth;
   const firstDay = new Date(year, month, 1);
@@ -1519,28 +1630,54 @@ function renderCalendarPage(allEvents, now) {
     ? `共 ${dayAnalysis.events.length} 筆${dayAnalysis.maxGap ? ` · 最大空檔 ${formatGapFriendly(dayAnalysis.maxGap)}` : ''}`
     : '全天有空';
 
+  const calHeaderHtml = isDark
+    ? `
+      <header class="page-header">
+        <div class="page-header-left">
+          <span class="page-date">點選日期展開當天清單</span>
+          <h1 class="page-title">月曆</h1>
+        </div>
+        <div class="page-header-actions">
+          ${renderThemeQuickBtn()}
+        </div>
+      </header>
+    `
+    : `
+      ${renderLightSoftTopBar('calendar')}
+      ${renderLightSoftDateHero(state.selectedDate, now.date)}
+    `;
+
+  const softMonthNavHtml = !isDark
+    ? `
+      <div class="soft-month-pills" role="group" aria-label="切換月份">
+        <button type="button" class="soft-month-btn" data-action="prev-month">‹ 上個月</button>
+        <button type="button" class="soft-month-btn is-today-btn" data-action="jump-today">回到今天</button>
+        <button type="button" class="soft-month-btn" data-action="next-month">下個月 ›</button>
+      </div>
+    `
+    : '';
+
   return `
-    <header class="page-header">
-      <div class="page-header-left">
-        <span class="page-date">點選日期展開當天清單</span>
-        <h1 class="page-title">月曆</h1>
-      </div>
-      <div class="page-header-actions">
-        ${renderThemeQuickBtn()}
-      </div>
-    </header>
+    ${calHeaderHtml}
 
     <div class="desktop-two-col calendar-layout">
       <div class="col-primary">
+        ${softMonthNavHtml}
         <section class="calendar-card" aria-label="月曆檢視">
-          <div class="calendar-toolbar">
-            <h2 class="calendar-month-title">${year}年${month + 1}月</h2>
-            <div class="calendar-nav-group">
-              <button type="button" class="cal-nav-btn" data-action="prev-month" aria-label="上個月">‹</button>
-              <button type="button" class="cal-nav-btn" data-action="jump-today">今天</button>
-              <button type="button" class="cal-nav-btn" data-action="next-month" aria-label="下個月">›</button>
+          ${
+            isDark
+              ? `
+            <div class="calendar-toolbar">
+              <h2 class="calendar-month-title">${year}年${month + 1}月</h2>
+              <div class="calendar-nav-group">
+                <button type="button" class="cal-nav-btn" data-action="prev-month" aria-label="上個月">‹</button>
+                <button type="button" class="cal-nav-btn" data-action="jump-today">今天</button>
+                <button type="button" class="cal-nav-btn" data-action="next-month" aria-label="下個月">›</button>
+              </div>
             </div>
-          </div>
+          `
+              : ''
+          }
 
           <div class="calendar-weekdays" aria-hidden="true">
             <span class="weekday-cell">一</span>
@@ -1548,8 +1685,8 @@ function renderCalendarPage(allEvents, now) {
             <span class="weekday-cell">三</span>
             <span class="weekday-cell">四</span>
             <span class="weekday-cell">五</span>
-            <span class="weekday-cell">六</span>
-            <span class="weekday-cell">日</span>
+            <span class="weekday-cell is-weekend">六</span>
+            <span class="weekday-cell is-weekend">日</span>
           </div>
 
           <div class="calendar-grid">
@@ -1633,7 +1770,6 @@ function renderSearchPage(allEvents, now) {
       return true;
     });
 
-  // 未來行程在前，過去行程排後收合並弱化
   const upcomingFiltered = filtered.filter((e) => !isEventPast(e, now));
   const pastFiltered = filtered.filter((e) => isEventPast(e, now)).reverse();
 
@@ -1899,15 +2035,15 @@ function renderGoogleAccountCard() {
   }
 
   const isExpired = state.authExpired || !hasValidToken();
-  const statusLabel = state.isSyncing || state.isSilentRenewing
+  const statusLabel = state.isSyncing
     ? '同步中…'
     : state.isOffline
       ? '離線快取'
       : isExpired
-        ? '登入已過期'
+        ? '登入需續期'
         : '已連結（唯讀）';
 
-  const primaryBtnAction = isExpired ? 'google-login' : 'google-sync';
+  const primaryBtnAction = isExpired ? 'google-renew' : 'google-sync';
   const primaryBtnLabel = state.isSyncing ? '同步中…' : isExpired ? '重新登入' : '立即同步';
 
   return `
@@ -1919,7 +2055,7 @@ function renderGoogleAccountCard() {
 
       ${
         isExpired && !state.isOffline
-          ? `<div class="sync-strip is-expired" role="alert"><span class="sync-strip-left"><span class="sync-dot is-alert"></span><span>授權已過期，請點下方重新登入</span></span></div>`
+          ? `<div class="sync-strip is-expired" role="status"><span class="sync-strip-left"><span class="sync-dot is-alert"></span><span>登入已過期，點下方重新登入即可更新</span></span></div>`
           : ''
       }
 
@@ -2000,7 +2136,7 @@ function renderSettingsPage() {
                 <div class="choice-top">
                   <span class="choice-title">清爽卡片版</span>
                 </div>
-                <span class="choice-desc">預設淺色，卡片分色清楚。</span>
+                <span class="choice-desc">預設淺色，柔和浮雕風格。</span>
                 <span class="choice-state">${theme === 'light' ? '使用中' : '切換'}</span>
               </button>
 
@@ -2246,6 +2382,99 @@ function renderDetailSheet(allEvents) {
 }
 
 /* ==========================================================================
+   原生輕量動效：滑塊彈簧過渡 & 統計數字滾動（尊重 prefers-reduced-motion）
+   ========================================================================== */
+
+function animateSpringSwitchers() {
+  const reduced = prefersReducedMotion();
+
+  // 1. 頂部 今日 / 月曆 滑塊彈簧過渡
+  const topSeg = document.getElementById('top-seg-switch');
+  if (topSeg) {
+    const thumb = topSeg.querySelector('.soft-seg-thumb');
+    const nextIdx = Number(topSeg.dataset.activeIdx || 0);
+    if (thumb) {
+      if (reduced || lastRenderedTopSegIdx === nextIdx) {
+        thumb.style.transition = 'none';
+        thumb.style.transform = `translateX(${nextIdx * 100}%)`;
+        thumb.getBoundingClientRect();
+        thumb.style.transition = '';
+      } else {
+        thumb.style.transition = 'none';
+        thumb.style.transform = `translateX(${lastRenderedTopSegIdx * 100}%)`;
+        thumb.getBoundingClientRect();
+        thumb.style.transition = '';
+        requestAnimationFrame(() => {
+          thumb.style.transform = `translateX(${nextIdx * 100}%)`;
+        });
+      }
+    }
+    lastRenderedTopSegIdx = nextIdx;
+  }
+
+  // 2. 清單 區塊式 / 條列式 滑塊彈簧過渡
+  const viewToggles = document.querySelectorAll('.view-toggle');
+  const nextListIdx = state.prefs.listMode === 'list' ? 1 : 0;
+  viewToggles.forEach((vt) => {
+    const thumb = vt.querySelector('.view-toggle-thumb');
+    if (!thumb) return;
+    if (reduced || lastRenderedListIdx === nextListIdx) {
+      thumb.style.transition = 'none';
+      thumb.style.transform = `translateX(${nextListIdx * 100}%)`;
+      thumb.getBoundingClientRect();
+      thumb.style.transition = '';
+    } else {
+      thumb.style.transition = 'none';
+      thumb.style.transform = `translateX(${lastRenderedListIdx * 100}%)`;
+      thumb.getBoundingClientRect();
+      thumb.style.transition = '';
+      requestAnimationFrame(() => {
+        thumb.style.transform = `translateX(${nextListIdx * 100}%)`;
+      });
+    }
+  });
+  lastRenderedListIdx = nextListIdx;
+}
+
+function animateStatNumbers() {
+  for (const id of statRafIds) cancelAnimationFrame(id);
+  statRafIds = [];
+
+  if (!shouldRollStats || prefersReducedMotion()) {
+    shouldRollStats = false;
+    return;
+  }
+
+  const nums = document.querySelectorAll('.stat-num[data-roll-target]');
+  if (!nums.length) return;
+  shouldRollStats = false;
+
+  const duration = 380;
+  nums.forEach((el) => {
+    const target = Number(el.dataset.rollTarget);
+    const decimals = Number(el.dataset.rollDecimals || 0);
+    if (!Number.isFinite(target) || target === 0) return;
+
+    const startTime = performance.now();
+    const step = (nowTs) => {
+      const p = Math.min(1, (nowTs - startTime) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      const val = target * eased;
+      el.textContent = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
+      if (p < 1) {
+        const rafId = requestAnimationFrame(step);
+        statRafIds.push(rafId);
+      } else {
+        el.textContent = decimals > 0 ? target.toFixed(decimals) : String(target);
+      }
+    };
+    el.textContent = decimals > 0 ? (0).toFixed(decimals) : '0';
+    const rafId = requestAnimationFrame(step);
+    statRafIds.push(rafId);
+  });
+}
+
+/* ==========================================================================
    下拉選單與圖表說明框夾邊定位
    ========================================================================== */
 
@@ -2299,15 +2528,24 @@ function positionChartTooltip() {
 }
 
 /* ==========================================================================
-   主題套用、主渲染與回饋提示
+   主題套用、同步圓鈕與主渲染
    ========================================================================== */
 
 function applyTheme() {
   const isDark = state.prefs.theme === 'dark';
   document.documentElement.setAttribute('data-theme', state.prefs.theme);
   if (dom.metaThemeColor) {
-    dom.metaThemeColor.setAttribute('content', isDark ? '#0A101F' : '#5B4CE6');
+    dom.metaThemeColor.setAttribute('content', isDark ? '#0A101F' : '#EDF1F6');
   }
+}
+
+function updateSyncFab() {
+  if (!dom.syncFab || !dom.syncFabLabel) return;
+  const isDark = state.prefs.theme === 'dark';
+  const showFab = !isDark && (state.activeTab === 'today' || state.activeTab === 'calendar');
+  dom.syncFab.hidden = !showFab;
+  dom.syncFab.disabled = state.isSyncing;
+  dom.syncFabLabel.textContent = state.isSyncing ? '同步中' : '同步';
 }
 
 function showToast(message) {
@@ -2351,6 +2589,11 @@ function render({ preserveSearchFocus = false } = {}) {
 
   dom.main.innerHTML = html;
   renderDetailSheet(allEvents);
+  updateSyncFab();
+  animateSpringSwitchers();
+  if (state.activeTab === 'today') {
+    animateStatNumbers();
+  }
 
   if (preserveSearchFocus && focusSelectionStart !== null) {
     const nextInput = document.getElementById('search-input');
@@ -2365,18 +2608,24 @@ function render({ preserveSearchFocus = false } = {}) {
 }
 
 /* ==========================================================================
-   事件監聽、PWA 安裝事件與啟動靜默續期
+   事件監聽與 PWA 註冊（絕不在 onload 自動彈視窗）
    ========================================================================== */
+
+function navigateToTab(nextTab) {
+  if (!nextTab) return;
+  if (nextTab === 'today' && state.activeTab !== 'today') {
+    shouldRollStats = true;
+  }
+  state.activeTab = nextTab;
+  state.openDropdown = null;
+  state.activeChartDate = null;
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  render();
+}
 
 dom.navButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
-    const nextTab = btn.dataset.tab;
-    if (!nextTab) return;
-    state.activeTab = nextTab;
-    state.openDropdown = null;
-    state.activeChartDate = null;
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    render();
+    navigateToTab(btn.dataset.tab);
   });
 });
 
@@ -2412,11 +2661,8 @@ window.addEventListener('resize', () => {
 
 window.addEventListener('online', () => {
   state.isOffline = false;
-  if (state.dataMode === 'google' && !hasValidToken()) {
-    attemptSilentRenewalAndSync();
-  } else {
-    render();
-  }
+  preloadGoogleIdentityScript(APP_CONFIG);
+  render();
 });
 
 window.addEventListener('offline', () => {
@@ -2477,6 +2723,16 @@ document.addEventListener('click', (e) => {
 
   const action = actionEl.dataset.action;
 
+  if (action === 'fab-sync') {
+    handleFabSyncClick();
+    return;
+  }
+
+  if (action === 'switch-tab') {
+    navigateToTab(actionEl.dataset.tab);
+    return;
+  }
+
   if (action === 'install-pwa' && state.deferredInstallPrompt) {
     const promptEvt = state.deferredInstallPrompt;
     state.deferredInstallPrompt = null;
@@ -2498,21 +2754,23 @@ document.addEventListener('click', (e) => {
   }
 
   if (action === 'go-settings') {
-    state.activeTab = 'settings';
-    state.openDropdown = null;
-    state.activeChartDate = null;
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    render();
+    navigateToTab('settings');
     return;
   }
 
   if (action === 'google-login') {
-    handleGoogleLogin({ prompt: 'consent' });
+    handleGoogleLogin({ preferSilent: false });
+    return;
+  }
+
+  if (action === 'google-renew') {
+    // 使用者主動點擊重新登入：先以 prompt:'' 嘗試免跳同意頁續期，不觸發自動彈窗封鎖
+    handleGoogleLogin({ preferSilent: true });
     return;
   }
 
   if (action === 'google-sync') {
-    syncGoogleCalendars({ keepExistingSelection: true, allowSilentRetry: true });
+    syncGoogleCalendars({ keepExistingSelection: true });
     return;
   }
 
@@ -2539,9 +2797,10 @@ document.addEventListener('click', (e) => {
   if (action === 'toggle-theme') {
     state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark';
     state.activeChartDate = null;
+    shouldRollStats = true;
     savePrefs(state.prefs);
     render();
-    showToast(state.prefs.theme === 'dark' ? '已切換為戰情室深色模式' : '已切換為清爽卡片淺色模式');
+    showToast(state.prefs.theme === 'dark' ? '已切換為戰情室深色模式' : '已切換為清爽柔和淺色模式');
     return;
   }
 
@@ -2549,6 +2808,7 @@ document.addEventListener('click', (e) => {
     const nextTheme = actionEl.dataset.theme === 'dark' ? 'dark' : 'light';
     state.prefs.theme = nextTheme;
     state.activeChartDate = null;
+    shouldRollStats = true;
     savePrefs(state.prefs);
     render();
     showToast(nextTheme === 'dark' ? '已套用戰情室版（深色）' : '已套用清爽卡片版（淺色）');
@@ -2659,6 +2919,7 @@ document.addEventListener('click', (e) => {
     state.accessToken = null;
     state.tokenExpiresAt = 0;
     state.authExpired = false;
+    state.needsExplicitConsent = false;
     state.dataMode = 'demo';
     state.googleSyncedAt = '';
     state.googleCalendars = [];
@@ -2675,6 +2936,7 @@ document.addEventListener('click', (e) => {
     state.selectedDate = demoNow.date;
     state.calendarYear = demoNow.year;
     state.calendarMonth = demoNow.month - 1;
+    shouldRollStats = true;
     if ('caches' in window) {
       caches
         .keys()
@@ -2701,7 +2963,6 @@ document.addEventListener('input', (e) => {
   }
 });
 
-// 真實資料模式每分鐘自動更新倒數時間
 setInterval(() => {
   if (state.dataMode === 'google' && state.activeTab === 'today') {
     render();
@@ -2728,9 +2989,6 @@ function initServiceWorker() {
 }
 
 initServiceWorker();
+// 背景預載 GIS script（絕不自動開啟彈出視窗，確保點擊同步／登入時不觸發瀏覽器封鎖彈窗）
+preloadGoogleIdentityScript(APP_CONFIG);
 render();
-
-// 若有本機 Google 快取且線上，啟動時先嘗試以 GIS 靜默續期，失敗才顯示精簡重新登入提示
-if (state.dataMode === 'google' && state.googleConfigured && !state.isOffline && !hasValidToken()) {
-  attemptSilentRenewalAndSync();
-}
