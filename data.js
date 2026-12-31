@@ -119,6 +119,18 @@ export const RAW_MOCK_EVENTS = [
 
   // ===== 2026-12-29 (二) — 今天（基準日） =====
   {
+    id: 'evt-1229-0',
+    date: '2026-12-29',
+    start: '09:00',
+    end: '09:45',
+    allDay: false,
+    title: '團隊晨會',
+    location: '會議室 B',
+    reminder: '提醒 10 分鐘前',
+    source: 'msi',
+    notes: '每日早會同步當日進度。',
+  },
+  {
     id: 'evt-1229-1',
     date: '2026-12-29',
     start: '15:00',

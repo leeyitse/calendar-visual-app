@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'neon-calendar-';
-const CACHE_NAME = 'neon-calendar-pages-v20261230-4';
+const CACHE_NAME = 'neon-calendar-pages-v20261231-5';
 const APP_SHELL = [
   './',
   './index.html',

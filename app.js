@@ -24,7 +24,7 @@ const WEEKDAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
 const COLOR_ORDER = ['msi', 'family', 'personal', 'holiday'];
 
 const DEFAULT_PREFS = {
-  theme: 'light', // A 柔和浮雕淺色版（預設）
+  theme: 'light', // 淺色柔軟風格（預設）
   listMode: 'card', // 預設區塊式，可切換條列式
   demoEnabledSources: {
     msi: true,
@@ -172,7 +172,6 @@ const state = {
   accessToken: null,
   tokenExpiresAt: 0,
   isSyncing: false,
-  // 有快取但記憶體尚未持有效 token 時，標示需續期；絕不在 onload 自動彈出視窗
   authExpired: Boolean(initialCache),
   needsExplicitConsent: false,
   isOffline: typeof navigator !== 'undefined' && navigator.onLine === false,
@@ -183,15 +182,14 @@ const state = {
   // 介面導覽與篩選狀態
   activeTab: 'today',
   selectedDate: initialNow.date,
+  todayFocusDate: initialNow.date, // 桌機三欄左欄小月曆可切換預覽日期
+  todaySourceFilter: 'all', // 桌機三欄左欄來源篩選膠囊
   calendarYear: initialNow.year,
   calendarMonth: initialNow.month - 1,
   searchQuery: '',
   searchSource: 'all',
-  searchRange: 'all',
-  openDropdown: null,
   activeChartDate: null,
   activeDetailEventId: null,
-  showPastToday: false,
   showPastSearch: false,
   swStatus: '檢查中',
   deferredInstallPrompt: null,
@@ -213,7 +211,7 @@ const dom = {
 
 let toastTimer = null;
 let pointerStart = null;
-let lastRenderedTopSegIdx = 0; // 用於 Week/Month 滑塊彈簧過渡
+let lastRenderedTopSegIdx = 0;
 let lastRenderedListIdx = state.prefs.listMode === 'list' ? 1 : 0;
 let shouldRollStats = true;
 let statRafIds = [];
@@ -265,6 +263,10 @@ function formatTimeRange(evt) {
   if (evt.allDay) return '全天';
   if (evt.crossDayNote) return `${evt.start}–24:00`;
   return `${evt.start}–${evt.end}`;
+}
+
+function formatStartDisplay(evt) {
+  return evt.allDay ? '全天' : evt.start;
 }
 
 function formatDurationLabel(minutes) {
@@ -360,6 +362,14 @@ function getAccentVar(colorKey) {
     holiday: 'var(--src-holiday)',
   };
   return map[colorKey] || 'var(--src-personal)';
+}
+
+function getShortSourceLabel(src) {
+  if (src.isMsi || src.colorKey === 'msi') return 'MSI';
+  if (src.colorKey === 'family') return '家庭';
+  if (src.colorKey === 'holiday') return '假日';
+  if (src.primary || src.label === '主行事曆') return '個人';
+  return src.label;
 }
 
 function isEventPast(evt, now) {
@@ -466,6 +476,7 @@ function getMergedEvents() {
     return {
       ...evt,
       primaryColorKey: primaryItem.colorKey,
+      primarySourceLabel: primaryItem.label,
       sourceIds: evt.sourceItems.map((s) => s.id),
       isMerged: evt.sourceItems.length > 1,
       hasMsi,
@@ -519,6 +530,7 @@ function analyzeDaySchedule(allEvents, dateStr) {
   }
 
   const gapsAfterEventId = new Map();
+  const gapsList = [];
   let maxGap = 0;
 
   if (timed.length >= 2) {
@@ -531,12 +543,13 @@ function analyzeDaySchedule(allEvents, dateStr) {
       if (curr.startMin > runningEnd) {
         const gapMin = curr.startMin - runningEnd;
         if (gapMin >= 15) {
-          const rangeLabel = `${runningEndLabel}–${curr.start}`;
-          gapsAfterEventId.set(runningEndEventId, {
+          const gapObj = {
             minutes: gapMin,
-            range: rangeLabel,
+            range: `${runningEndLabel}–${curr.start}`,
             isMax: false,
-          });
+          };
+          gapsAfterEventId.set(runningEndEventId, gapObj);
+          gapsList.push(gapObj);
           if (gapMin > maxGap) maxGap = gapMin;
         }
       }
@@ -547,7 +560,7 @@ function analyzeDaySchedule(allEvents, dateStr) {
       }
     }
 
-    for (const gap of gapsAfterEventId.values()) {
+    for (const gap of gapsList) {
       if (gap.minutes === maxGap && maxGap > 0) gap.isMax = true;
     }
   }
@@ -556,6 +569,7 @@ function analyzeDaySchedule(allEvents, dateStr) {
     events: dayEvents,
     conflicts,
     gapsAfterEventId,
+    gapsList,
     maxGap,
   };
 }
@@ -581,42 +595,49 @@ function findNextUpcomingEvent(allEvents, now) {
   return { event: null, isFutureDay: false };
 }
 
-function getHeroHeadline(evt, now, isFutureDay) {
-  if (!evt) return { kicker: '下一場行程', primary: '近期無行程' };
+function formatRemainingCopy(evt, now, isFutureDay) {
+  if (!evt) return '';
+  if (isFutureDay) {
+    const daysAway = diffDays(now.date, evt.date);
+    if (daysAway === 1) return `明天 ${formatStartDisplay(evt)}`;
+    return `${daysAway} 天後 · ${formatShortDate(evt.date)}`;
+  }
+  if (evt.allDay) return '今日全天';
+  const diff = evt.startMin - now.minutesFromMidnight;
+  if (diff > 0) {
+    if (diff < 60) return `還有 ${diff} 分鐘`;
+    const h = Math.floor(diff / 60);
+    const m = diff % 60;
+    return m === 0 ? `還有 ${h} 小時` : `還有 ${h} 小時 ${m} 分`;
+  }
+  if (now.minutesFromMidnight < evt.endMin) {
+    return `進行中 · 至 ${evt.end}`;
+  }
+  return '已結束';
+}
 
+function getHeroHeadlineDark(evt, now, isFutureDay) {
+  if (!evt) return { kicker: '下一場行程', primary: '近期無行程' };
   if (isFutureDay) {
     const daysAway = diffDays(now.date, evt.date);
     const tomorrowStr = addDaysToDateStr(now.date, 1);
     const dayPrefix = evt.date === tomorrowStr ? '明天' : formatShortDate(evt.date);
-    const timePart = evt.allDay ? '全天' : evt.start;
-    const kicker = daysAway === 1 ? '下一場 · 明天' : `下一場 · ${daysAway} 天後`;
     return {
-      kicker,
-      primary: `${dayPrefix} ${timePart}`,
+      kicker: daysAway === 1 ? '下一場 · 明天' : `下一場 · ${daysAway} 天後`,
+      primary: `${dayPrefix} ${formatStartDisplay(evt)}`,
     };
   }
-
-  if (evt.allDay) {
-    return { kicker: '下一場行程', primary: '今天全天' };
-  }
-
+  if (evt.allDay) return { kicker: '下一場行程', primary: '今天全天' };
   const diff = evt.startMin - now.minutesFromMidnight;
   if (diff > 0) {
-    let cd;
-    if (diff < 60) {
-      cd = `${diff} 分鐘後`;
-    } else {
-      const h = Math.floor(diff / 60);
-      const m = diff % 60;
-      cd = m === 0 ? `${h} 小時後` : `${h} 小時 ${m} 分後`;
-    }
-    return { kicker: '下一場行程', primary: cd };
+    if (diff < 60) return { kicker: '下一場行程', primary: `${diff} 分鐘後` };
+    const h = Math.floor(diff / 60);
+    const m = diff % 60;
+    return { kicker: '下一場行程', primary: m === 0 ? `${h} 小時後` : `${h} 小時 ${m} 分後` };
   }
-
   if (now.minutesFromMidnight < evt.endMin) {
     return { kicker: '目前進行中', primary: `進行中 · 至 ${evt.end}` };
   }
-
   return { kicker: '今日行程', primary: '已結束' };
 }
 
@@ -703,9 +724,11 @@ async function syncGoogleCalendars({ keepExistingSelection = true } = {}) {
     state.needsExplicitConsent = false;
     state.isOffline = false;
     state.searchSource = 'all';
+    state.todaySourceFilter = 'all';
 
     const now = getRuntimeNow('google');
     state.selectedDate = now.date;
+    state.todayFocusDate = now.date;
     state.calendarYear = now.year;
     state.calendarMonth = now.month - 1;
 
@@ -741,10 +764,6 @@ async function syncGoogleCalendars({ keepExistingSelection = true } = {}) {
   }
 }
 
-/**
- * 僅由使用者明確點擊觸發（確保 Chrome 不會封鎖彈出式視窗）
- * - preferSilent = true 時，用 prompt: '' 嘗試直接沿用既有 Google 登入狀態
- */
 async function handleGoogleLogin({ preferSilent = false } = {}) {
   if (!state.googleConfigured) {
     showToast('尚未設定 Google 登入，請先於 config.js 填入設定值');
@@ -789,14 +808,10 @@ async function handleGoogleLogin({ preferSilent = false } = {}) {
   }
 }
 
-/**
- * 紅色圓鈕「同步」點擊行為（永遠唯讀，絕不新增行程）
- */
 function handleFabSyncClick() {
   if (state.isSyncing) return;
   if (!state.googleConfigured) {
-    state.activeTab = 'settings';
-    render();
+    navigateToTab('settings');
     showToast('尚未設定 Google 登入');
     return;
   }
@@ -809,7 +824,6 @@ function handleFabSyncClick() {
     return;
   }
   if (state.dataMode === 'google') {
-    // 使用者主動點同步：先用 prompt: '' 嘗試不跳同意頁直接續期
     handleGoogleLogin({ preferSilent: true });
     return;
   }
@@ -828,6 +842,7 @@ async function handleGoogleSignOut() {
   state.googleSelectedIds = [];
   state.googleEvents = [];
   state.searchSource = 'all';
+  state.todaySourceFilter = 'all';
   state.activeChartDate = null;
   state.activeDetailEventId = null;
 
@@ -835,6 +850,7 @@ async function handleGoogleSignOut() {
 
   const demoNow = getRuntimeNow('demo');
   state.selectedDate = demoNow.date;
+  state.todayFocusDate = demoNow.date;
   state.calendarYear = demoNow.year;
   state.calendarMonth = demoNow.month - 1;
   shouldRollStats = true;
@@ -940,9 +956,9 @@ function renderThemeQuickBtn() {
 }
 
 /**
- * 淺色版專用：照示意圖的頂部控制列（Week / Month 彈簧滑塊 + 圓形搜尋鈕 + 深色切換）
+ * 淺色版頂部滑塊列（照 taste-redesign-mockups.png：Week/Month 彈簧滑塊 + 圓形搜尋鈕 + 深色切換）
  */
-function renderLightSoftTopBar(activeMode) {
+function renderLightTopBar(activeMode) {
   const activeIdx = activeMode === 'calendar' ? 1 : 0;
   return `
     <div class="soft-topbar">
@@ -992,27 +1008,7 @@ function renderLightSoftTopBar(activeMode) {
 }
 
 /**
- * 淺色版專用：大日期數字＋星期＋年月＋紅色「今天」標記
- */
-function renderLightSoftDateHero(dateStr, todayDateStr) {
-  const { y, m, d } = parseDateParts(dateStr);
-  const weekday = getWeekdayName(dateStr);
-  const isToday = dateStr === todayDateStr;
-
-  return `
-    <header class="soft-date-hero">
-      <div class="soft-big-day" aria-hidden="true">${d}</div>
-      <div class="soft-date-meta">
-        <h1 class="soft-weekday-title">${escapeHtml(weekday)}</h1>
-        <div class="soft-year-month">${y} 年 ${m} 月</div>
-        ${isToday ? `<span class="soft-today-badge">今天</span>` : ''}
-      </div>
-    </header>
-  `;
-}
-
-/**
- * 精簡單列同步／登入狀態條（不彈窗、不放整片粉紅大卡）
+ * 精簡狀態列（不搶焦點；登入續期縮成一列＋重新登入按鈕）
  */
 function renderCompactSyncStrip() {
   if (state.isSyncing) {
@@ -1051,10 +1047,10 @@ function renderCompactSyncStrip() {
     }
 
     return `
-      <div class="sync-strip" role="status">
+      <div class="sync-strip is-quiet" role="status">
         <span class="sync-strip-left">
           <span class="sync-dot" aria-hidden="true"></span>
-          <span>同步正常 · ${escapeHtml(formatSyncedTimestamp(state.googleSyncedAt))}</span>
+          <span>已同步 · ${escapeHtml(formatSyncedTimestamp(state.googleSyncedAt))}</span>
         </span>
         <button type="button" class="sync-strip-btn" data-action="google-sync">更新</button>
       </div>
@@ -1066,7 +1062,7 @@ function renderCompactSyncStrip() {
       <div class="sync-strip" role="status">
         <span class="sync-strip-left">
           <span class="sync-dot is-neutral" aria-hidden="true"></span>
-          <span>尚未設定 Google 登入 · 目前顯示示意資料</span>
+          <span>尚未設定 Google 登入 · 示意資料</span>
         </span>
         <button type="button" class="sync-strip-btn" data-action="go-settings">設定</button>
       </div>
@@ -1077,7 +1073,7 @@ function renderCompactSyncStrip() {
     <div class="sync-strip" role="status">
       <span class="sync-strip-left">
         <span class="sync-dot is-neutral" aria-hidden="true"></span>
-        <span>目前顯示示意資料</span>
+        <span>示意資料模式</span>
       </span>
       <button type="button" class="sync-strip-btn is-primary" data-action="google-login">登入 Google</button>
     </div>
@@ -1108,415 +1104,210 @@ function renderViewToggle() {
   `;
 }
 
-function renderEventCard(evt, { showDate = false, inTimeline = false, isPast = false } = {}) {
-  const ck = evt.primaryColorKey;
-  const classes = ['event-card', `tint-${ck}`];
-  if (evt.hasConflict) classes.push('is-conflict');
-  if (isPast) classes.push('is-past');
-
-  const cornerTags = [];
-  if (evt.hasConflict) cornerTags.push(`<span class="mini-tag is-conflict">撞期</span>`);
-  if (evt.isMerged) cornerTags.push(`<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>`);
-  if (evt.hasMsi) cornerTags.push(`<span class="mini-tag">唯讀鎖定</span>`);
-  if (evt.isRecurring) cornerTags.push(`<span class="mini-tag">週期</span>`);
-
-  const loc = cleanLocation(evt.location);
-  const showFooter = Boolean(loc) || evt.sourceItems.length > 0;
+/**
+ * 來源篩選膠囊列（共用：搜尋頁與桌機今日左欄）
+ */
+function renderSourceCapsules(activeValue, actionName) {
+  const sources = getActiveSources();
+  const pills = [
+    { value: 'all', label: '全部', colorKey: 'all' },
+    ...sources.map((s) => ({
+      value: s.id,
+      label: getShortSourceLabel(s),
+      colorKey: s.colorKey,
+    })),
+  ];
 
   return `
-    <button
-      type="button"
-      class="${classes.join(' ')}"
-      style="--event-accent: ${getAccentVar(ck)};"
-      data-action="open-detail"
-      data-event-id="${escapeHtml(evt.id)}"
-    >
-      <div class="event-card-top">
-        <div class="event-time-col">
-          ${
-            !inTimeline
-              ? `<span class="event-time time-color-${ck}">${escapeHtml(formatTimeRange(evt))}</span>`
-              : `<span class="event-time-sub time-color-${ck}">${escapeHtml(formatTimeRange(evt))}</span>`
-          }
-          ${showDate ? `<span class="event-date-tag">${escapeHtml(formatShortDate(evt.date))}</span>` : ''}
-        </div>
-        ${cornerTags.length ? `<div class="corner-tags">${cornerTags.join('')}</div>` : ''}
-      </div>
-
-      <h3 class="event-title">${escapeHtml(evt.title)}</h3>
-
-      ${
-        showFooter
-          ? `
-        <div class="event-foot-row">
-          ${
-            loc
-              ? `<span class="event-location">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                    <circle cx="12" cy="10" r="3"></circle>
-                  </svg>
-                  <span>${escapeHtml(loc)}</span>
-                </span>`
-              : '<span></span>'
-          }
-          <div class="src-inline-group">${renderSourceDotsInline(evt.sourceItems)}</div>
-        </div>
-      `
-          : ''
-      }
-    </button>
-  `;
-}
-
-function renderTimelineRow(evt, isPast = false) {
-  const ck = evt.primaryColorKey;
-  return `
-    <div class="timeline-row${isPast ? ' is-past' : ''}">
-      <div class="timeline-axis" aria-hidden="true">
-        <span class="timeline-start time-color-${ck}">${escapeHtml(evt.allDay ? '全天' : evt.start)}</span>
-        ${!evt.allDay ? `<span class="timeline-end">${escapeHtml(evt.end)}</span>` : ''}
-        <span class="timeline-dot" style="background-color: ${getAccentVar(ck)};"></span>
-        <span class="timeline-line"></span>
-      </div>
-      <div class="timeline-card-slot">
-        ${renderEventCard(evt, { inTimeline: true, isPast })}
-      </div>
-    </div>
-  `;
-}
-
-function renderTimelineGapRow(gap) {
-  return `
-    <div class="timeline-gap-row">
-      <div class="timeline-gap-axis" aria-hidden="true">
-        <span class="timeline-gap-pill">空檔</span>
-      </div>
-      <div class="gap-banner">
-        <span class="gap-icon" aria-hidden="true">✓</span>
-        <span>空檔 ${escapeHtml(formatGapFriendly(gap.minutes))}（${escapeHtml(gap.range)}）</span>
-      </div>
-    </div>
-  `;
-}
-
-function renderCompactList(events, { showDate = false, now = null } = {}) {
-  return `
-    <div class="compact-list">
-      ${events
-        .map((evt) => {
-          const ck = evt.primaryColorKey;
-          const loc = cleanLocation(evt.location);
-          const past = now ? isEventPast(evt, now) : false;
+    <div class="source-capsule-row" role="group" aria-label="來源篩選">
+      ${pills
+        .map((p) => {
+          const isSelected = activeValue === p.value;
+          const colorCls = p.colorKey === 'all' ? '' : ` time-color-${p.colorKey}`;
           return `
-          <button
-            type="button"
-            class="compact-row${past ? ' is-past' : ''}"
-            data-action="open-detail"
-            data-event-id="${escapeHtml(evt.id)}"
-          >
-            <div class="compact-time-col">
-              <span class="compact-time time-color-${ck}">${escapeHtml(evt.allDay ? '全天' : evt.start)}</span>
-              ${
-                showDate
-                  ? `<span class="compact-date">${escapeHtml(formatShortDate(evt.date))}</span>`
-                  : `<span class="compact-date">${escapeHtml(evt.allDay ? '整日' : evt.end)}</span>`
-              }
-            </div>
-            <div class="compact-body">
-              <div class="compact-head">
-                <span class="compact-title">${escapeHtml(evt.title)}</span>
-                <div class="corner-tags">
-                  ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
-                  ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
-                  ${evt.hasMsi ? `<span class="mini-tag">唯讀鎖定</span>` : ''}
-                  ${evt.isRecurring ? `<span class="mini-tag">週期</span>` : ''}
-                </div>
-              </div>
-              <div class="compact-sub">
-                ${loc ? `<span class="compact-loc">${escapeHtml(loc)}</span>` : ''}
-                ${renderSourceDotsInline(evt.sourceItems)}
-              </div>
-            </div>
-          </button>
-        `;
+            <button
+              type="button"
+              class="source-capsule${isSelected ? ' is-active' : colorCls}"
+              data-action="${actionName}"
+              data-value="${escapeHtml(p.value)}"
+              aria-pressed="${isSelected}"
+            >${escapeHtml(p.label)}</button>
+          `;
         })
         .join('')}
     </div>
   `;
 }
 
-function renderConflictBanners(conflicts) {
-  if (!conflicts.length) return '';
-  return conflicts
-    .map(
-      (c) => `
-      <div class="conflict-banner" role="alert">
-        <span class="conflict-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-        </span>
-        <span>${escapeHtml(c.range)} 時段重疊：「${escapeHtml(c.titles[0])}」與「${escapeHtml(c.titles[1])}」</span>
-      </div>
-    `
-    )
-    .join('');
-}
-
-/* ==========================================================================
-   四頁渲染函式（淺色採用柔和浮雕新風格；深色戰情版完全保留既有樣貌）
-   ========================================================================== */
-
-function renderTodayPage(allEvents, now) {
-  const isDark = state.prefs.theme === 'dark';
-  const analysis = analyzeDaySchedule(allEvents, now.date);
-  const { events, conflicts, gapsAfterEventId, maxGap } = analysis;
-
-  const { event: nextEvent, isFutureDay } = findNextUpcomingEvent(allEvents, now);
-  const heroCopy = getHeroHeadline(nextEvent, now, isFutureDay);
-
-  let heroHtml = '';
-  if (nextEvent) {
-    const heroLoc = cleanLocation(nextEvent.location);
-    const metaParts = [formatTimeRange(nextEvent)];
-    if (heroLoc) metaParts.push(heroLoc);
-    if (nextEvent.reminder && nextEvent.reminder !== '未設定提醒') metaParts.push(nextEvent.reminder);
-    const ck = nextEvent.primaryColorKey;
-
-    heroHtml = `
-      <button
-        type="button"
-        class="hero-card hero-src-${ck}"
-        style="--hero-accent: ${getAccentVar(ck)};"
-        data-action="open-detail"
-        data-event-id="${escapeHtml(nextEvent.id)}"
-      >
-        <span class="hero-kicker time-color-${ck}">${escapeHtml(heroCopy.kicker)}</span>
-        <div class="hero-countdown-big">${escapeHtml(heroCopy.primary)}</div>
-        <h2 class="hero-title">${escapeHtml(nextEvent.title)}</h2>
-        <div class="hero-meta-line">${escapeHtml(metaParts.join(' · '))}</div>
-        <div class="hero-footer">
-          ${nextEvent.sourceItems
-            .map(
-              (src) => `
-              <span class="hero-source-pill">
-                <span class="source-dot src-${src.colorKey}" aria-hidden="true"></span>
-                <span>${escapeHtml(src.label)}</span>
-              </span>
-            `
-            )
-            .join('')}
-          ${nextEvent.hasMsi ? `<span class="hero-lock-pill">唯讀鎖定</span>` : ''}
-        </div>
-      </button>
-    `;
-  } else {
-    heroHtml = `
-      <div class="hero-card is-free" style="--hero-accent: var(--src-personal);">
-        <span class="hero-kicker">下一場行程</span>
-        <div class="hero-countdown-big">近期全天有空</div>
-        <div class="hero-meta-line">目前勾選的行事曆沒有即將到來的行程</div>
+/**
+ * 淺色版下一場大卡（照 taste-redesign-mockups.png：左來源色條、來源小標、大字「時間 標題」、地點＋還有多久）
+ */
+function renderLightNextEventCard(nextEvent, now, isFutureDay) {
+  if (!nextEvent) {
+    return `
+      <div class="next-focus-card is-free" style="--card-accent: var(--src-holiday);">
+        <div class="next-focus-kicker">下一場行程</div>
+        <div class="next-focus-headline">全天有空</div>
+        <div class="next-focus-sub">目前勾選的行事曆沒有即將到來的行程</div>
       </div>
     `;
   }
 
-  const gapStat = formatStatMaxGap(events, maxGap);
-  const gapNumericAttr =
-    gapStat.numeric !== null
-      ? `data-roll-target="${gapStat.numeric}" data-roll-decimals="${gapStat.decimals}"`
-      : '';
+  const ck = nextEvent.primaryColorKey;
+  const loc = cleanLocation(nextEvent.location);
+  const remain = formatRemainingCopy(nextEvent, now, isFutureDay);
+  const subParts = [];
+  if (loc) subParts.push(loc);
+  if (remain) subParts.push(remain);
+  if (nextEvent.hasMsi) subParts.push('唯讀');
 
-  const statsHtml = `
-    <div class="card-grid stat-grid-compact" data-count="3plus" aria-label="今日行程摘要">
-      <div class="stat-card" style="--stat-top-bar: #38BDF8;">
-        <div class="stat-value"><span class="stat-num" data-roll-target="${events.length}" data-roll-decimals="0">${events.length}</span></div>
-        <div class="stat-label">今日行程</div>
-      </div>
-      <div class="stat-card" style="--stat-top-bar: #FB7185;">
-        <div class="stat-value ${conflicts.length > 0 ? 'is-conflict' : ''}"><span class="stat-num" data-roll-target="${conflicts.length}" data-roll-decimals="0">${conflicts.length}</span></div>
-        <div class="stat-label">撞期提醒</div>
-      </div>
-      <div class="stat-card" style="--stat-top-bar: #34D399;">
-        <div class="stat-value is-gap${gapStat.text.length >= 3 ? ' is-text' : ''}"><span class="stat-num" ${gapNumericAttr}>${escapeHtml(gapStat.text)}</span>${gapStat.unit ? `<span class="stat-unit">${escapeHtml(gapStat.unit)}</span>` : ''}</div>
-        <div class="stat-label">最大空檔</div>
-      </div>
-    </div>
-  `;
-
-  let weeklyHtml = '';
-  if (isDark) {
-    const weekData = computeWeeklyBusyness(allEvents, now.date);
-    const activeDay = weekData.find((d) => d.date === state.activeChartDate);
-    const tooltipHtml = activeDay
-      ? `
-        <div class="chart-tooltip" id="chart-tooltip" role="status">
-          <span class="chart-tooltip-line">${escapeHtml(activeDay.shortDate)} 週${escapeHtml(activeDay.weekday)} · ${escapeHtml(activeDay.levelLabel)}</span>
-          <span class="chart-tooltip-sub">共 ${activeDay.count} 場行程 · ${activeDay.hours} 小時</span>
-        </div>
-      `
-      : '';
-
-    weeklyHtml = `
-      <section class="section-block" aria-label="本週忙碌程度">
-        <div class="section-header">
-          <h2 class="section-title">本週忙碌程度</h2>
-          <span class="section-meta">點長條看統計</span>
-        </div>
-        <div class="weekly-chart-card" id="weekly-chart-card">
-          ${tooltipHtml}
-          <div class="weekly-bars">
-            ${weekData
-              .map(
-                (day) => `
-                <button
-                  type="button"
-                  class="week-bar-btn${day.isToday ? ' is-today' : ''}${state.activeChartDate === day.date ? ' is-active' : ''}"
-                  data-action="select-chart-day"
-                  data-date="${day.date}"
-                  aria-label="${day.shortDate} 星期${day.weekday}，共 ${day.count} 場行程，${day.levelLabel}"
-                >
-                  <span class="week-day-label">${day.weekday}</span>
-                  <span class="week-bar-track">
-                    <span
-                      class="week-bar-fill${day.level === 'busy' ? ' is-busy' : day.level === 'light' ? ' is-light' : ''}"
-                      style="height: ${day.heightPct}%;"
-                    ></span>
-                  </span>
-                  <span class="week-count-sub">${day.count}場</span>
-                </button>
-              `
-              )
-              .join('')}
-          </div>
-        </div>
-      </section>
-    `;
-  }
-
-  const upcomingToday = events.filter((e) => !isEventPast(e, now));
-  const pastToday = events.filter((e) => isEventPast(e, now)).reverse();
-
-  let timelineBody = '';
-  if (!events.length) {
-    timelineBody = `
-      <div class="empty-card is-compact">
-        <p class="empty-title">今天沒有安排行程・全天有空</p>
-      </div>
-    `;
-  } else {
-    let upcomingHtml = '';
-    if (!upcomingToday.length) {
-      upcomingHtml = `
-        <div class="empty-card is-compact">
-          <p class="empty-title">今日行程已全數結束</p>
-        </div>
-      `;
-    } else if (state.prefs.listMode === 'list') {
-      const gapItems = upcomingToday
-        .map((e) => gapsAfterEventId.get(e.id))
-        .filter(Boolean)
-        .map(
-          (g) => `
-          <div class="gap-banner">
-            <span class="gap-icon" aria-hidden="true">✓</span>
-            <span>空檔 ${escapeHtml(formatGapFriendly(g.minutes))}（${escapeHtml(g.range)}）</span>
-          </div>
-        `
-        )
-        .join('');
-      upcomingHtml = `${renderCompactList(upcomingToday, { now })}${gapItems}`;
-    } else {
-      upcomingHtml = `
-        <div class="timeline-track">
-          ${upcomingToday
-            .map((evt) => {
-              const gap = gapsAfterEventId.get(evt.id);
-              return `${renderTimelineRow(evt, false)}${gap ? renderTimelineGapRow(gap) : ''}`;
-            })
-            .join('')}
-        </div>
-      `;
-    }
-
-    let pastHtml = '';
-    if (pastToday.length > 0) {
-      pastHtml = `
-        <div class="past-collapse-wrap">
-          <button
-            type="button"
-            class="past-collapse-btn"
-            data-action="toggle-past-today"
-            aria-expanded="${state.showPastToday}"
-          >
-            <span>已結束行程（${pastToday.length} 筆）</span>
-            <span>${state.showPastToday ? '收合 ▲' : '展開 ▼'}</span>
-          </button>
-          ${
-            state.showPastToday
-              ? state.prefs.listMode === 'list'
-                ? renderCompactList(pastToday, { now })
-                : `<div class="timeline-track">${pastToday.map((evt) => renderTimelineRow(evt, true)).join('')}</div>`
-              : ''
-          }
-        </div>
-      `;
-    }
-
-    timelineBody = `${upcomingHtml}${pastHtml}`;
-  }
-
-  const headerHtml = isDark
-    ? `
-      <header class="page-header">
-        <div class="page-header-left">
-          <div class="page-date-row">
-            <span class="page-date">${escapeHtml(formatDateHeading(now.date))}</span>
-            <span class="mode-kicker">戰情模式</span>
-          </div>
-          <h1 class="page-title">今天行程</h1>
-        </div>
-        <div class="page-header-actions">
-          ${renderThemeQuickBtn()}
-        </div>
-      </header>
-    `
-    : `
-      ${renderLightSoftTopBar('today')}
-      ${renderLightSoftDateHero(now.date, now.date)}
-    `;
+  const headline = isFutureDay
+    ? `${formatShortDate(nextEvent.date)} ${formatStartDisplay(nextEvent)} ${nextEvent.title}`
+    : `${formatStartDisplay(nextEvent)} ${nextEvent.title}`;
 
   return `
-    ${headerHtml}
-    ${renderCompactSyncStrip()}
-
-    <div class="desktop-two-col today-layout">
-      <div class="col-primary">
-        ${heroHtml}
-        ${statsHtml}
-        ${weeklyHtml}
+    <button
+      type="button"
+      class="next-focus-card"
+      style="--card-accent: ${getAccentVar(ck)};"
+      data-action="open-detail"
+      data-event-id="${escapeHtml(nextEvent.id)}"
+    >
+      <div class="next-focus-top">
+        <span class="next-focus-kicker time-color-${ck}">下一場 · ${escapeHtml(nextEvent.primarySourceLabel)}</span>
+        ${nextEvent.isMerged ? `<span class="mini-tag">已合併 ${nextEvent.sourceItems.length} 來源</span>` : ''}
       </div>
-
-      <div class="col-secondary">
-        ${renderConflictBanners(conflicts)}
-        <section class="section-block" aria-label="今日時間軸">
-          <div class="section-header">
-            <h2 class="section-title">今日時間軸</h2>
-            ${renderViewToggle()}
-          </div>
-          ${timelineBody}
-        </section>
-      </div>
-    </div>
+      <h2 class="next-focus-headline">${escapeHtml(headline)}</h2>
+      ${subParts.length ? `<div class="next-focus-sub">${escapeHtml(subParts.join(' · '))}</div>` : ''}
+    </button>
   `;
 }
 
-function renderCalendarPage(allEvents, now) {
-  const isDark = state.prefs.theme === 'dark';
-  const year = state.calendarYear;
-  const month = state.calendarMonth;
+/**
+ * 淺色版統一今日時間軸卡片（照 taste-redesign-mockups.png：已結束 / 下一場 / 之後三種狀態 + 空檔直接寫在軸上）
+ */
+function renderLightTimelineCard(analysis, now, focusDateStr, nextEventId) {
+  const { events, gapsAfterEventId } = analysis;
+
+  if (!events.length) {
+    return `
+      <div class="soft-timeline-card is-empty">
+        <p class="empty-title">${focusDateStr === now.date ? '今天沒有安排行程・全天有空' : '這一天沒有安排行程・全天有空'}</p>
+      </div>
+    `;
+  }
+
+  const rowsHtml = events
+    .map((evt) => {
+      const ck = evt.primaryColorKey;
+      const past = isEventPast(evt, now);
+      const isNext = !past && evt.id === nextEventId && focusDateStr === now.date;
+      const loc = cleanLocation(evt.location);
+      const gap = gapsAfterEventId.get(evt.id);
+
+      const rowCls = ['tl-item'];
+      if (past) rowCls.push('is-ended');
+      if (isNext) rowCls.push('is-next');
+      if (evt.hasConflict) rowCls.push('is-conflict');
+
+      let stateBadge = '';
+      if (past) {
+        stateBadge = `<span class="tl-state is-ended">已結束</span>`;
+      } else if (isNext) {
+        stateBadge = `<span class="tl-state is-next">下一場</span>`;
+      } else if (evt.hasConflict) {
+        stateBadge = `<span class="tl-state is-conflict">撞期</span>`;
+      }
+
+      const gapHtml = gap
+        ? `<div class="tl-inline-gap">空檔 ${escapeHtml(gap.range)} · ${escapeHtml(formatGapFriendly(gap.minutes))}</div>`
+        : '';
+
+      return `
+        <div class="tl-entry">
+          <button
+            type="button"
+            class="${rowCls.join(' ')}"
+            data-action="open-detail"
+            data-event-id="${escapeHtml(evt.id)}"
+          >
+            <span class="tl-time time-color-${ck}">${escapeHtml(formatStartDisplay(evt))}</span>
+            <span class="source-dot src-${ck}" aria-hidden="true"></span>
+            <span class="tl-main">
+              <span class="tl-title">${escapeHtml(evt.title)}</span>
+              ${loc ? `<span class="tl-loc">${escapeHtml(loc)}</span>` : ''}
+            </span>
+            ${stateBadge}
+          </button>
+          ${gapHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  return `<div class="soft-timeline-card">${rowsHtml}</div>`;
+}
+
+/**
+ * 淺色版極簡行程卡（搜尋頁＆月曆下方使用：純白圓角＋左色條＋來源色時間＋黑粗標題＋淺灰地點，沒地點不顯示）
+ */
+function renderCleanEventCard(evt, { showDate = false, compactInline = false, isPast = false } = {}) {
+  const ck = evt.primaryColorKey;
+  const loc = cleanLocation(evt.location);
+  const timeText = showDate
+    ? `${formatShortDate(evt.date)} ${formatStartDisplay(evt)}`
+    : formatStartDisplay(evt);
+
+  if (compactInline) {
+    return `
+      <button
+        type="button"
+        class="cal-day-card${isPast ? ' is-past' : ''}${evt.hasConflict ? ' is-conflict' : ''}"
+        style="--card-accent: ${getAccentVar(ck)};"
+        data-action="open-detail"
+        data-event-id="${escapeHtml(evt.id)}"
+      >
+        <div class="cal-day-line">
+          <span class="cal-day-time time-color-${ck}">${escapeHtml(formatStartDisplay(evt))}</span>
+          <span class="cal-day-title">${escapeHtml(evt.title)}</span>
+          ${loc ? `<span class="cal-day-loc">· ${escapeHtml(loc)}</span>` : ''}
+        </div>
+        ${evt.isMerged || evt.hasConflict ? `
+          <div class="corner-tags">
+            ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
+            ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
+          </div>
+        ` : ''}
+      </button>
+    `;
+  }
+
+  return `
+    <button
+      type="button"
+      class="clean-event-card${isPast ? ' is-past' : ''}${evt.hasConflict ? ' is-conflict' : ''}"
+      style="--card-accent: ${getAccentVar(ck)};"
+      data-action="open-detail"
+      data-event-id="${escapeHtml(evt.id)}"
+    >
+      <div class="clean-card-top">
+        <span class="clean-card-time time-color-${ck}">${escapeHtml(timeText)}</span>
+        <div class="corner-tags">
+          ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
+          ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
+          ${evt.isRecurring ? `<span class="mini-tag">週期</span>` : ''}
+        </div>
+      </div>
+      <h3 class="clean-card-title">${escapeHtml(evt.title)}</h3>
+      ${loc ? `<div class="clean-card-loc">${escapeHtml(loc)}</div>` : ''}
+    </button>
+  `;
+}
+
+/**
+ * 建立月曆格 HTML（共用：月曆頁大月曆 & 桌機三欄左欄小月曆）
+ */
+function buildMonthGridCells(allEvents, year, month, todayDateStr, activeDateStr, actionName) {
   const firstDay = new Date(year, month, 1);
   const startOffset = (firstDay.getDay() + 6) % 7;
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -1572,16 +1363,16 @@ function renderCalendarPage(allEvents, now) {
 
     const classes = ['day-cell'];
     if (isOutside) classes.push('is-outside');
-    if (dateStr === now.date) classes.push('is-today');
-    if (dateStr === state.selectedDate) classes.push('is-selected');
+    if (dateStr === todayDateStr) classes.push('is-today');
+    if (dateStr === activeDateStr) classes.push('is-selected');
 
     cells.push(`
       <button
         type="button"
         class="${classes.join(' ')}"
-        data-action="select-calendar-date"
+        data-action="${actionName}"
         data-date="${dateStr}"
-        aria-pressed="${dateStr === state.selectedDate}"
+        aria-pressed="${dateStr === activeDateStr}"
         aria-label="${formatDateHeading(dateStr)}，${dayEvents.length} 筆行程"
       >
         <span class="day-number">${dayNum}</span>
@@ -1596,39 +1387,526 @@ function renderCalendarPage(allEvents, now) {
     `);
   }
 
-  const dayAnalysis = analyzeDaySchedule(allEvents, state.selectedDate);
-  let dayListHtml = '';
-  if (!dayAnalysis.events.length) {
-    dayListHtml = `
-      <div class="empty-card is-compact">
-        <p class="empty-title">這一天沒有安排行程</p>
+  return cells.join('');
+}
+
+/* ==========================================================================
+   深色戰情室專屬渲染元件（100% 保留原有深色戰情室視覺與功能不動）
+   ========================================================================== */
+
+function renderDarkEventCard(evt, { showDate = false, inTimeline = false, isPast = false } = {}) {
+  const ck = evt.primaryColorKey;
+  const classes = ['event-card', `tint-${ck}`];
+  if (evt.hasConflict) classes.push('is-conflict');
+  if (isPast) classes.push('is-past');
+
+  const cornerTags = [];
+  if (evt.hasConflict) cornerTags.push(`<span class="mini-tag is-conflict">撞期</span>`);
+  if (evt.isMerged) cornerTags.push(`<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>`);
+  if (evt.hasMsi) cornerTags.push(`<span class="mini-tag">唯讀鎖定</span>`);
+  if (evt.isRecurring) cornerTags.push(`<span class="mini-tag">週期</span>`);
+
+  const loc = cleanLocation(evt.location);
+
+  return `
+    <button
+      type="button"
+      class="${classes.join(' ')}"
+      style="--event-accent: ${getAccentVar(ck)};"
+      data-action="open-detail"
+      data-event-id="${escapeHtml(evt.id)}"
+    >
+      <div class="event-card-top">
+        <div class="event-time-col">
+          ${
+            !inTimeline
+              ? `<span class="event-time time-color-${ck}">${escapeHtml(formatTimeRange(evt))}</span>`
+              : `<span class="event-time-sub time-color-${ck}">${escapeHtml(formatTimeRange(evt))}</span>`
+          }
+          ${showDate ? `<span class="event-date-tag">${escapeHtml(formatShortDate(evt.date))}</span>` : ''}
+        </div>
+        ${cornerTags.length ? `<div class="corner-tags">${cornerTags.join('')}</div>` : ''}
+      </div>
+      <h3 class="event-title">${escapeHtml(evt.title)}</h3>
+      <div class="event-foot-row">
+        ${loc ? `<span class="event-location">${escapeHtml(loc)}</span>` : '<span></span>'}
+        <div class="src-inline-group">${renderSourceDotsInline(evt.sourceItems)}</div>
+      </div>
+    </button>
+  `;
+}
+
+function renderDarkTimelineRow(evt, isPast = false) {
+  const ck = evt.primaryColorKey;
+  return `
+    <div class="timeline-row${isPast ? ' is-past' : ''}">
+      <div class="timeline-axis" aria-hidden="true">
+        <span class="timeline-start time-color-${ck}">${escapeHtml(formatStartDisplay(evt))}</span>
+        ${!evt.allDay ? `<span class="timeline-end">${escapeHtml(evt.end)}</span>` : ''}
+        <span class="timeline-dot" style="background-color: ${getAccentVar(ck)};"></span>
+        <span class="timeline-line"></span>
+      </div>
+      <div class="timeline-card-slot">
+        ${renderDarkEventCard(evt, { inTimeline: true, isPast })}
+      </div>
+    </div>
+  `;
+}
+
+function renderDarkTimelineGapRow(gap) {
+  return `
+    <div class="timeline-gap-row">
+      <div class="timeline-gap-axis" aria-hidden="true">
+        <span class="timeline-gap-pill">空檔</span>
+      </div>
+      <div class="gap-banner">
+        <span class="gap-icon" aria-hidden="true">✓</span>
+        <span>空檔 ${escapeHtml(formatGapFriendly(gap.minutes))}（${escapeHtml(gap.range)}）</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderCompactList(events, { showDate = false, now = null } = {}) {
+  return `
+    <div class="compact-list">
+      ${events
+        .map((evt) => {
+          const ck = evt.primaryColorKey;
+          const loc = cleanLocation(evt.location);
+          const past = now ? isEventPast(evt, now) : false;
+          return `
+          <button
+            type="button"
+            class="compact-row${past ? ' is-past' : ''}"
+            data-action="open-detail"
+            data-event-id="${escapeHtml(evt.id)}"
+          >
+            <div class="compact-time-col">
+              <span class="compact-time time-color-${ck}">${escapeHtml(formatStartDisplay(evt))}</span>
+              ${
+                showDate
+                  ? `<span class="compact-date">${escapeHtml(formatShortDate(evt.date))}</span>`
+                  : `<span class="compact-date">${escapeHtml(evt.allDay ? '整日' : evt.end)}</span>`
+              }
+            </div>
+            <div class="compact-body">
+              <div class="compact-head">
+                <span class="compact-title">${escapeHtml(evt.title)}</span>
+                <div class="corner-tags">
+                  ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
+                  ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
+                </div>
+              </div>
+              <div class="compact-sub">
+                ${loc ? `<span class="compact-loc">${escapeHtml(loc)}</span>` : ''}
+                ${renderSourceDotsInline(evt.sourceItems)}
+              </div>
+            </div>
+          </button>
+        `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderConflictBanners(conflicts) {
+  if (!conflicts.length) return '';
+  return conflicts
+    .map(
+      (c) => `
+      <div class="conflict-banner" role="alert">
+        <span class="conflict-icon" aria-hidden="true">!</span>
+        <span>${escapeHtml(c.range)} 時段重疊：「${escapeHtml(c.titles[0])}」與「${escapeHtml(c.titles[1])}」</span>
+      </div>
+    `
+    )
+    .join('');
+}
+
+/* ==========================================================================
+   四頁渲染函式
+   ========================================================================== */
+
+function renderTodayPage(allEvents, now) {
+  const isDark = state.prefs.theme === 'dark';
+
+  // 若為深色戰情室版：100% 維持既有深色戰情室雙欄／單欄設計不動
+  if (isDark) {
+    return renderDarkTodayPage(allEvents, now);
+  }
+
+  // ===== 淺色重新設計版：手機單欄（照附圖左） / 桌機三欄填滿寬度 =====
+  const filteredEvents =
+    state.todaySourceFilter === 'all'
+      ? allEvents
+      : allEvents.filter((e) => e.sourceIds.includes(state.todaySourceFilter));
+
+  const focusDate = state.todayFocusDate || now.date;
+  const { y, m, d } = parseDateParts(focusDate);
+  const weekday = getWeekdayName(focusDate);
+  const isFocusToday = focusDate === now.date;
+
+  const analysis = analyzeDaySchedule(filteredEvents, focusDate);
+  const { events, conflicts, gapsList, maxGap } = analysis;
+
+  // 永遠從全域未篩選／篩選後事件計算「下一場行程」（若今日無行程則自動帶出明天或最近一筆）
+  const { event: nextEvent, isFutureDay } = findNextUpcomingEvent(filteredEvents, now);
+  const nextEventId = nextEvent && !isFutureDay ? nextEvent.id : null;
+
+  const gapStat = formatStatMaxGap(events, maxGap);
+  const gapNumericAttr =
+    gapStat.numeric !== null
+      ? `data-roll-target="${gapStat.numeric}" data-roll-decimals="${gapStat.decimals}"`
+      : '';
+
+  const statsHtml = `
+    <div class="card-grid stat-grid-compact" data-count="3plus" aria-label="今日統計">
+      <div class="stat-card">
+        <div class="stat-value"><span class="stat-num" data-roll-target="${events.length}" data-roll-decimals="0">${events.length}</span></div>
+        <div class="stat-label">${isFocusToday ? '今日行程' : '當日行程'}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value ${conflicts.length > 0 ? 'is-conflict' : ''}"><span class="stat-num" data-roll-target="${conflicts.length}" data-roll-decimals="0">${conflicts.length}</span></div>
+        <div class="stat-label">撞期提醒</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value is-gap${gapStat.text.length >= 3 ? ' is-text' : ''}"><span class="stat-num" ${gapNumericAttr}>${escapeHtml(gapStat.text)}</span>${gapStat.unit ? `<span class="stat-unit">${escapeHtml(gapStat.unit)}</span>` : ''}</div>
+        <div class="stat-label">最大空檔</div>
+      </div>
+    </div>
+  `;
+
+  // 桌機右欄專用：今日空檔清單卡
+  const freeSlotsCardHtml = `
+    <section class="desktop-side-card" aria-label="今日空檔">
+      <h3 class="side-card-title">${isFocusToday ? '今日空檔' : '當日空檔'}</h3>
+      ${
+        events.filter((e) => !e.allDay).length === 0
+          ? `<div class="free-slot-line is-all-free">全天有空</div>`
+          : gapsList.length
+            ? `<div class="free-slot-list">${gapsList
+                .map(
+                  (g) =>
+                    `<div class="free-slot-line"><span>${escapeHtml(g.range)}</span><strong>${escapeHtml(formatGapFriendly(g.minutes))}</strong></div>`
+                )
+                .join('')}</div>`
+            : `<div class="free-slot-line">行程間無連續空檔</div>`
+      }
+    </section>
+  `;
+
+  // 桌機左欄專用：月曆小圖 + 來源篩選膠囊
+  const miniCalCells = buildMonthGridCells(
+    allEvents,
+    state.calendarYear,
+    state.calendarMonth,
+    now.date,
+    focusDate,
+    'select-today-mini-date'
+  );
+  const desktopLeftColHtml = `
+    <aside class="today-col-left" aria-label="月曆小圖與來源篩選">
+      <div class="mini-cal-card">
+        <div class="mini-cal-head">
+          <strong class="mini-cal-title">${state.calendarYear} 年 ${state.calendarMonth + 1} 月</strong>
+          <div class="mini-cal-nav">
+            <button type="button" class="mini-icon-btn" data-action="prev-month" aria-label="上個月">‹</button>
+            <button type="button" class="mini-icon-btn" data-action="next-month" aria-label="下個月">›</button>
+          </div>
+        </div>
+        <div class="calendar-weekdays is-mini" aria-hidden="true">
+          <span class="weekday-cell">一</span>
+          <span class="weekday-cell">二</span>
+          <span class="weekday-cell">三</span>
+          <span class="weekday-cell">四</span>
+          <span class="weekday-cell">五</span>
+          <span class="weekday-cell is-weekend">六</span>
+          <span class="weekday-cell is-weekend">日</span>
+        </div>
+        <div class="calendar-grid is-mini">${miniCalCells}</div>
+        ${
+          !isFocusToday
+            ? `<button type="button" class="mini-back-today-btn" data-action="jump-today-focus">回到今天</button>`
+            : ''
+        }
+      </div>
+
+      <div class="desktop-side-card">
+        <h3 class="side-card-title">來源篩選</h3>
+        ${renderSourceCapsules(state.todaySourceFilter, 'select-today-source')}
+      </div>
+    </aside>
+  `;
+
+  return `
+    ${renderLightTopBar('today')}
+
+    <div class="today-tri-grid">
+      ${desktopLeftColHtml}
+
+      <div class="today-col-center">
+        <header class="soft-date-hero">
+          <div class="soft-big-day" aria-hidden="true">${d}</div>
+          <div class="soft-date-meta">
+            <h1 class="soft-weekday-title">${escapeHtml(weekday)}</h1>
+            <div class="soft-year-month">${y} 年 ${m} 月</div>
+            ${
+              isFocusToday
+                ? `<span class="soft-today-badge">今天</span>`
+                : `<button type="button" class="soft-today-badge is-btn" data-action="jump-today-focus">回到今天</button>`
+            }
+          </div>
+        </header>
+
+        ${renderCompactSyncStrip()}
+
+        <div class="mobile-only-next">
+          ${renderLightNextEventCard(nextEvent, now, isFutureDay)}
+        </div>
+
+        ${renderConflictBanners(conflicts)}
+
+        <section class="section-block" aria-label="今日時間軸">
+          <div class="section-header">
+            <h2 class="section-title">${isFocusToday ? '今日時間軸' : `${m}月${d}日 時間軸`}</h2>
+            ${renderViewToggle()}
+          </div>
+          ${
+            state.prefs.listMode === 'list' && events.length
+              ? renderCompactList(events, { now })
+              : renderLightTimelineCard(analysis, now, focusDate, nextEventId)
+          }
+        </section>
+
+        <div class="mobile-only-stats">
+          ${statsHtml}
+        </div>
+      </div>
+
+      <aside class="today-col-right" aria-label="下一場與統計">
+        ${renderLightNextEventCard(nextEvent, now, isFutureDay)}
+        ${freeSlotsCardHtml}
+        ${statsHtml}
+      </aside>
+    </div>
+  `;
+}
+
+function renderDarkTodayPage(allEvents, now) {
+  const analysis = analyzeDaySchedule(allEvents, now.date);
+  const { events, conflicts, gapsAfterEventId, maxGap } = analysis;
+  const { event: nextEvent, isFutureDay } = findNextUpcomingEvent(allEvents, now);
+  const heroCopy = getHeroHeadlineDark(nextEvent, now, isFutureDay);
+
+  let heroHtml = '';
+  if (nextEvent) {
+    const heroLoc = cleanLocation(nextEvent.location);
+    const metaParts = [formatTimeRange(nextEvent)];
+    if (heroLoc) metaParts.push(heroLoc);
+    if (nextEvent.reminder && nextEvent.reminder !== '未設定提醒') metaParts.push(nextEvent.reminder);
+    const ck = nextEvent.primaryColorKey;
+
+    heroHtml = `
+      <button
+        type="button"
+        class="hero-card hero-src-${ck}"
+        data-action="open-detail"
+        data-event-id="${escapeHtml(nextEvent.id)}"
+      >
+        <span class="hero-kicker">${escapeHtml(heroCopy.kicker)}</span>
+        <div class="hero-countdown-big">${escapeHtml(heroCopy.primary)}</div>
+        <h2 class="hero-title">${escapeHtml(nextEvent.title)}</h2>
+        <div class="hero-meta-line">${escapeHtml(metaParts.join(' · '))}</div>
+        <div class="hero-footer">
+          ${nextEvent.sourceItems
+            .map(
+              (src) => `
+              <span class="hero-source-pill">
+                <span class="source-dot src-${src.colorKey}" aria-hidden="true"></span>
+                <span>${escapeHtml(src.label)}</span>
+              </span>
+            `
+            )
+            .join('')}
+          ${nextEvent.hasMsi ? `<span class="hero-lock-pill">唯讀鎖定</span>` : ''}
+        </div>
+      </button>
+    `;
+  } else {
+    heroHtml = `
+      <div class="hero-card is-free">
+        <span class="hero-kicker">下一場行程</span>
+        <div class="hero-countdown-big">近期全天有空</div>
+        <div class="hero-meta-line">目前勾選的行事曆沒有即將到來的行程</div>
       </div>
     `;
+  }
+
+  const gapStat = formatStatMaxGap(events, maxGap);
+  const gapNumericAttr =
+    gapStat.numeric !== null
+      ? `data-roll-target="${gapStat.numeric}" data-roll-decimals="${gapStat.decimals}"`
+      : '';
+
+  const statsHtml = `
+    <div class="card-grid stat-grid-compact" data-count="3plus" aria-label="今日行程摘要">
+      <div class="stat-card" style="--stat-top-bar: #38BDF8;">
+        <div class="stat-value"><span class="stat-num" data-roll-target="${events.length}" data-roll-decimals="0">${events.length}</span></div>
+        <div class="stat-label">今日行程</div>
+      </div>
+      <div class="stat-card" style="--stat-top-bar: #FB7185;">
+        <div class="stat-value ${conflicts.length > 0 ? 'is-conflict' : ''}"><span class="stat-num" data-roll-target="${conflicts.length}" data-roll-decimals="0">${conflicts.length}</span></div>
+        <div class="stat-label">撞期提醒</div>
+      </div>
+      <div class="stat-card" style="--stat-top-bar: #34D399;">
+        <div class="stat-value is-gap${gapStat.text.length >= 3 ? ' is-text' : ''}"><span class="stat-num" ${gapNumericAttr}>${escapeHtml(gapStat.text)}</span>${gapStat.unit ? `<span class="stat-unit">${escapeHtml(gapStat.unit)}</span>` : ''}</div>
+        <div class="stat-label">最大空檔</div>
+      </div>
+    </div>
+  `;
+
+  const weekData = computeWeeklyBusyness(allEvents, now.date);
+  const activeDay = weekData.find((d) => d.date === state.activeChartDate);
+  const tooltipHtml = activeDay
+    ? `
+      <div class="chart-tooltip" id="chart-tooltip" role="status">
+        <span class="chart-tooltip-line">${escapeHtml(activeDay.shortDate)} 週${escapeHtml(activeDay.weekday)} · ${escapeHtml(activeDay.levelLabel)}</span>
+        <span class="chart-tooltip-sub">共 ${activeDay.count} 場行程 · ${activeDay.hours} 小時</span>
+      </div>
+    `
+    : '';
+
+  const weeklyHtml = `
+    <section class="section-block" aria-label="本週忙碌程度">
+      <div class="section-header">
+        <h2 class="section-title">本週忙碌程度</h2>
+        <span class="section-meta">點長條看統計</span>
+      </div>
+      <div class="weekly-chart-card" id="weekly-chart-card">
+        ${tooltipHtml}
+        <div class="weekly-bars">
+          ${weekData
+            .map(
+              (day) => `
+              <button
+                type="button"
+                class="week-bar-btn${day.isToday ? ' is-today' : ''}${state.activeChartDate === day.date ? ' is-active' : ''}"
+                data-action="select-chart-day"
+                data-date="${day.date}"
+                aria-label="${day.shortDate} 星期${day.weekday}，共 ${day.count} 場行程，${day.levelLabel}"
+              >
+                <span class="week-day-label">${day.weekday}</span>
+                <span class="week-bar-track">
+                  <span
+                    class="week-bar-fill${day.level === 'busy' ? ' is-busy' : day.level === 'light' ? ' is-light' : ''}"
+                    style="height: ${day.heightPct}%;"
+                  ></span>
+                </span>
+                <span class="week-count-sub">${day.count}場</span>
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      </div>
+    </section>
+  `;
+
+  let timelineBody = '';
+  if (!events.length) {
+    timelineBody = `<div class="empty-card is-compact"><p class="empty-title">今天沒有安排行程・全天有空</p></div>`;
   } else if (state.prefs.listMode === 'list') {
-    dayListHtml = renderCompactList(dayAnalysis.events, { now });
+    timelineBody = renderCompactList(events, { now });
   } else {
-    dayListHtml = `
+    timelineBody = `
       <div class="timeline-track">
-        ${dayAnalysis.events
+        ${events
           .map((evt) => {
-            const gap = dayAnalysis.gapsAfterEventId.get(evt.id);
-            return `${renderTimelineRow(evt, isEventPast(evt, now))}${gap ? renderTimelineGapRow(gap) : ''}`;
+            const gap = gapsAfterEventId.get(evt.id);
+            return `${renderDarkTimelineRow(evt, isEventPast(evt, now))}${gap ? renderDarkTimelineGapRow(gap) : ''}`;
           })
           .join('')}
       </div>
     `;
   }
 
-  const legendItems = [
-    { colorKey: 'msi', label: 'MSI 工作' },
-    { colorKey: 'family', label: '家庭' },
-    { colorKey: 'personal', label: '個人' },
-    { colorKey: 'holiday', label: '假日' },
-  ];
+  return `
+    <header class="page-header">
+      <div class="page-header-left">
+        <div class="page-date-row">
+          <span class="page-date">${escapeHtml(formatDateHeading(now.date))}</span>
+          <span class="mode-kicker">戰情模式</span>
+        </div>
+        <h1 class="page-title">今天行程</h1>
+      </div>
+      <div class="page-header-actions">
+        ${renderThemeQuickBtn()}
+      </div>
+    </header>
 
-  const dayMeta = dayAnalysis.events.length
-    ? `共 ${dayAnalysis.events.length} 筆${dayAnalysis.maxGap ? ` · 最大空檔 ${formatGapFriendly(dayAnalysis.maxGap)}` : ''}`
-    : '全天有空';
+    ${renderCompactSyncStrip()}
+
+    <div class="desktop-two-col today-layout">
+      <div class="col-primary">
+        ${heroHtml}
+        ${statsHtml}
+        ${weeklyHtml}
+      </div>
+      <div class="col-secondary">
+        ${renderConflictBanners(conflicts)}
+        <section class="section-block" aria-label="今日時間軸">
+          <div class="section-header">
+            <h2 class="section-title">今日時間軸</h2>
+            ${renderViewToggle()}
+          </div>
+          ${timelineBody}
+        </section>
+      </div>
+    </div>
+  `;
+}
+
+function renderCalendarPage(allEvents, now) {
+  const isDark = state.prefs.theme === 'dark';
+  const year = state.calendarYear;
+  const month = state.calendarMonth;
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const monthEventCount = allEvents.filter((e) => e.date.startsWith(monthPrefix)).length;
+
+  const cellsHtml = buildMonthGridCells(
+    allEvents,
+    year,
+    month,
+    now.date,
+    state.selectedDate,
+    'select-calendar-date'
+  );
+
+  const dayAnalysis = analyzeDaySchedule(allEvents, state.selectedDate);
+  let dayListHtml = '';
+  if (!dayAnalysis.events.length) {
+    dayListHtml = `<div class="empty-card is-compact"><p class="empty-title">這一天沒有安排行程</p></div>`;
+  } else if (isDark) {
+    dayListHtml =
+      state.prefs.listMode === 'list'
+        ? renderCompactList(dayAnalysis.events, { now })
+        : `<div class="timeline-track">${dayAnalysis.events
+            .map((evt) => {
+              const gap = dayAnalysis.gapsAfterEventId.get(evt.id);
+              return `${renderDarkTimelineRow(evt, isEventPast(evt, now))}${gap ? renderDarkTimelineGapRow(gap) : ''}`;
+            })
+            .join('')}</div>`;
+  } else {
+    dayListHtml = `
+      <div class="cal-day-cards">
+        ${dayAnalysis.events
+          .map((evt) => renderCleanEventCard(evt, { compactInline: true, isPast: isEventPast(evt, now) }))
+          .join('')}
+      </div>
+    `;
+  }
 
   const calHeaderHtml = isDark
     ? `
@@ -1643,26 +1921,28 @@ function renderCalendarPage(allEvents, now) {
       </header>
     `
     : `
-      ${renderLightSoftTopBar('calendar')}
-      ${renderLightSoftDateHero(state.selectedDate, now.date)}
+      ${renderLightTopBar('calendar')}
+      <header class="soft-month-hero">
+        <h1 class="soft-big-month">${month + 1}月</h1>
+        <div class="soft-month-meta">
+          <div class="soft-month-year-row">
+            <span class="soft-month-year">${year}</span>
+            <div class="soft-month-arrows">
+              <button type="button" class="mini-icon-btn" data-action="prev-month" aria-label="上個月">‹</button>
+              <button type="button" class="mini-icon-btn" data-action="next-month" aria-label="下個月">›</button>
+            </div>
+          </div>
+          <div class="soft-month-count">共 ${monthEventCount} 筆行程</div>
+          <button type="button" class="soft-today-badge is-btn" data-action="jump-today">回到今天</button>
+        </div>
+      </header>
     `;
-
-  const softMonthNavHtml = !isDark
-    ? `
-      <div class="soft-month-pills" role="group" aria-label="切換月份">
-        <button type="button" class="soft-month-btn" data-action="prev-month">‹ 上個月</button>
-        <button type="button" class="soft-month-btn is-today-btn" data-action="jump-today">回到今天</button>
-        <button type="button" class="soft-month-btn" data-action="next-month">下個月 ›</button>
-      </div>
-    `
-    : '';
 
   return `
     ${calHeaderHtml}
 
     <div class="desktop-two-col calendar-layout">
       <div class="col-primary">
-        ${softMonthNavHtml}
         <section class="calendar-card" aria-label="月曆檢視">
           ${
             isDark
@@ -1690,24 +1970,7 @@ function renderCalendarPage(allEvents, now) {
           </div>
 
           <div class="calendar-grid">
-            ${cells.join('')}
-          </div>
-
-          <div class="calendar-legend" aria-label="圖例說明">
-            ${legendItems
-              .map(
-                (src) => `
-              <span class="legend-item">
-                <span class="source-dot src-${src.colorKey}"></span>
-                <span>${escapeHtml(src.label)}</span>
-              </span>
-            `
-              )
-              .join('')}
-            <span class="legend-item">
-              <span class="legend-bar" style="background-color: var(--color-conflict);"></span>
-              <span>較忙碌</span>
-            </span>
+            ${cellsHtml}
           </div>
         </section>
       </div>
@@ -1716,11 +1979,8 @@ function renderCalendarPage(allEvents, now) {
         ${renderConflictBanners(dayAnalysis.conflicts)}
         <section class="section-block" aria-label="所選日期行程">
           <div class="section-header">
-            <div>
-              <h2 class="section-title">${escapeHtml(formatDateHeading(state.selectedDate))}</h2>
-              <span class="section-meta">${escapeHtml(dayMeta)}</span>
-            </div>
-            ${renderViewToggle()}
+            <h2 class="section-title">${escapeHtml(formatDateHeading(state.selectedDate))}</h2>
+            ${isDark ? renderViewToggle() : `<span class="section-meta">${dayAnalysis.events.length ? `共 ${dayAnalysis.events.length} 筆` : '全天有空'}</span>`}
           </div>
           ${dayListHtml}
         </section>
@@ -1730,6 +1990,7 @@ function renderCalendarPage(allEvents, now) {
 }
 
 function renderSearchPage(allEvents, now) {
+  const isDark = state.prefs.theme === 'dark';
   const conflictIds = new Set();
   const dates = new Set(allEvents.map((e) => e.date));
   for (const d of dates) {
@@ -1739,27 +2000,16 @@ function renderSearchPage(allEvents, now) {
     }
   }
 
-  const weekDates = getWeekDatesFor(now.date);
-  const currentMonthPrefix = now.date.slice(0, 7);
-  const future30End = addDaysToDateStr(now.date, 30);
+  const activeSources = getActiveSources();
+  if (state.searchSource !== 'all' && !activeSources.some((s) => s.id === state.searchSource)) {
+    state.searchSource = 'all';
+  }
 
   const keyword = state.searchQuery.trim().toLowerCase();
   const filtered = allEvents
     .map((e) => ({ ...e, hasConflict: conflictIds.has(e.id) }))
     .filter((evt) => {
       if (state.searchSource !== 'all' && !evt.sourceIds.includes(state.searchSource)) {
-        return false;
-      }
-      if (state.searchRange === 'today' && evt.date !== now.date) {
-        return false;
-      }
-      if (state.searchRange === 'week' && !weekDates.includes(evt.date)) {
-        return false;
-      }
-      if (state.searchRange === 'month' && !evt.date.startsWith(currentMonthPrefix)) {
-        return false;
-      }
-      if (state.searchRange === 'next30' && (evt.date < now.date || evt.date > future30End)) {
         return false;
       }
       if (keyword) {
@@ -1773,37 +2023,19 @@ function renderSearchPage(allEvents, now) {
   const upcomingFiltered = filtered.filter((e) => !isEventPast(e, now));
   const pastFiltered = filtered.filter((e) => isEventPast(e, now)).reverse();
 
-  const activeSources = getActiveSources();
-  const sourceOptions = [
-    { value: 'all', label: '全部來源', colorKey: null },
-    ...activeSources.map((s) => ({ value: s.id, label: s.label, colorKey: s.colorKey })),
-  ];
-
-  if (!sourceOptions.some((o) => o.value === state.searchSource)) {
-    state.searchSource = 'all';
-  }
-
-  const rangeOptions = [
-    { value: 'all', label: '全部日期' },
-    { value: 'today', label: `今天（${now.month}/${now.day}）` },
-    { value: 'week', label: '本週' },
-    { value: 'month', label: `${now.year} 年 ${now.month} 月` },
-    { value: 'next30', label: '未來 30 天' },
-  ];
-
-  const currentSourceLabel =
-    sourceOptions.find((o) => o.value === state.searchSource)?.label || '全部來源';
-  const currentRangeLabel =
-    rangeOptions.find((o) => o.value === state.searchRange)?.label || '全部日期';
-
   const renderGroup = (list, pastFlag) => {
     if (!list.length) return '';
-    if (state.prefs.listMode === 'list') {
-      return renderCompactList(list, { showDate: true, now });
+    if (isDark) {
+      if (state.prefs.listMode === 'list') return renderCompactList(list, { showDate: true, now });
+      return `
+        <div class="card-grid event-card-grid" data-count="${getCardGridCountAttr(list.length)}">
+          ${list.map((evt) => renderDarkEventCard(evt, { showDate: true, isPast: pastFlag })).join('')}
+        </div>
+      `;
     }
     return `
       <div class="card-grid event-card-grid" data-count="${getCardGridCountAttr(list.length)}">
-        ${list.map((evt) => renderEventCard(evt, { showDate: true, isPast: pastFlag })).join('')}
+        ${list.map((evt) => renderCleanEventCard(evt, { showDate: true, isPast: pastFlag })).join('')}
       </div>
     `;
   };
@@ -1813,7 +2045,6 @@ function renderSearchPage(allEvents, now) {
     resultsHtml = `
       <div class="empty-card is-compact">
         <p class="empty-title">找不到符合條件的行程</p>
-        <p class="empty-desc">試著清除關鍵字或改選全部來源。</p>
       </div>
     `;
   } else {
@@ -1842,144 +2073,38 @@ function renderSearchPage(allEvents, now) {
   }
 
   return `
-    <header class="page-header">
+    ${!isDark ? renderLightTopBar('today') : ''}
+
+    <header class="search-hero-header">
       <div class="page-header-left">
-        <span class="page-date">依標題、地點或來源快速篩選</span>
-        <h1 class="page-title">搜尋</h1>
+        <h1 class="search-big-title">找行程</h1>
+        <span class="search-sub-caption">未來行程在前 · 已取消自動隱藏</span>
       </div>
-      <div class="page-header-actions">
-        ${renderThemeQuickBtn()}
-      </div>
+      ${isDark ? `<div class="page-header-actions">${renderThemeQuickBtn()}</div>` : ''}
     </header>
 
-    <section class="search-panel" aria-label="搜尋與篩選">
-      <div class="search-controls-row">
-        <div class="search-input-wrap">
-          <span class="search-input-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="7.5"></circle>
-              <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
-            </svg>
-          </span>
-          <input
-            type="search"
-            id="search-input"
-            class="search-input"
-            value="${escapeHtml(state.searchQuery)}"
-            placeholder="搜尋標題或地點（如：會議室）"
-            aria-label="搜尋標題或地點"
-            autocomplete="off"
-          />
-          ${
-            state.searchQuery
-              ? `<button type="button" class="search-clear-btn" data-action="clear-search" aria-label="清除搜尋文字">×</button>`
-              : ''
-          }
-        </div>
-
-        <div class="filter-dropdown-grid">
-          <div class="dropdown-wrap">
-            <button
-              type="button"
-              class="dropdown-trigger"
-              id="dropdown-trigger-source"
-              data-action="toggle-dropdown"
-              data-dropdown="source"
-              aria-haspopup="listbox"
-              aria-expanded="${state.openDropdown === 'source'}"
-            >
-              <span class="dropdown-trigger-text">
-                <span class="dropdown-caption">來源行事曆</span>
-                <span class="dropdown-value">${escapeHtml(currentSourceLabel)}</span>
-              </span>
-              <span aria-hidden="true">▾</span>
-            </button>
-
-            <div
-              class="dropdown-menu"
-              id="dropdown-menu-source"
-              role="listbox"
-              aria-label="選擇來源行事曆"
-              ${state.openDropdown === 'source' ? '' : 'hidden'}
-            >
-              ${sourceOptions
-                .map(
-                  (opt) => `
-                  <button
-                    type="button"
-                    class="dropdown-option"
-                    role="option"
-                    aria-selected="${state.searchSource === opt.value}"
-                    data-action="select-search-source"
-                    data-value="${escapeHtml(opt.value)}"
-                  >
-                    <span class="dropdown-option-left">
-                      ${opt.colorKey ? `<span class="source-dot src-${opt.colorKey}"></span>` : ''}
-                      <span>${escapeHtml(opt.label)}</span>
-                    </span>
-                    <span>${state.searchSource === opt.value ? '✓' : ''}</span>
-                  </button>
-                `
-                )
-                .join('')}
-            </div>
-          </div>
-
-          <div class="dropdown-wrap">
-            <button
-              type="button"
-              class="dropdown-trigger"
-              id="dropdown-trigger-range"
-              data-action="toggle-dropdown"
-              data-dropdown="range"
-              aria-haspopup="listbox"
-              aria-expanded="${state.openDropdown === 'range'}"
-            >
-              <span class="dropdown-trigger-text">
-                <span class="dropdown-caption">時間範圍</span>
-                <span class="dropdown-value">${escapeHtml(currentRangeLabel)}</span>
-              </span>
-              <span aria-hidden="true">▾</span>
-            </button>
-
-            <div
-              class="dropdown-menu"
-              id="dropdown-menu-range"
-              role="listbox"
-              aria-label="選擇時間範圍"
-              ${state.openDropdown === 'range' ? '' : 'hidden'}
-            >
-              ${rangeOptions
-                .map(
-                  (opt) => `
-                  <button
-                    type="button"
-                    class="dropdown-option"
-                    role="option"
-                    aria-selected="${state.searchRange === opt.value}"
-                    data-action="select-search-range"
-                    data-value="${opt.value}"
-                  >
-                    <span>${escapeHtml(opt.label)}</span>
-                    <span>${state.searchRange === opt.value ? '✓' : ''}</span>
-                  </button>
-                `
-                )
-                .join('')}
-            </div>
-          </div>
-        </div>
+    <section class="search-bar-block" aria-label="搜尋與篩選">
+      <div class="search-input-wrap">
+        <input
+          type="search"
+          id="search-input"
+          class="search-input is-big"
+          value="${escapeHtml(state.searchQuery)}"
+          placeholder="輸入關鍵字，例如：會議"
+          aria-label="搜尋標題或地點"
+          autocomplete="off"
+        />
+        ${
+          state.searchQuery
+            ? `<button type="button" class="search-clear-btn" data-action="clear-search" aria-label="清除搜尋文字">×</button>`
+            : ''
+        }
       </div>
+
+      ${renderSourceCapsules(state.searchSource, 'select-search-source')}
     </section>
 
     <section class="section-block" aria-label="搜尋結果">
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">即將到來</h2>
-          <span class="section-meta">未來 ${upcomingFiltered.length} 筆${pastFiltered.length ? ` · 已結束 ${pastFiltered.length} 筆` : ''}</span>
-        </div>
-        ${renderViewToggle()}
-      </div>
       ${resultsHtml}
     </section>
   `;
@@ -2104,8 +2229,10 @@ function renderSettingsPage() {
   return `
     <header class="page-header">
       <div class="page-header-left">
-        <span class="page-date">帳號同步、顯示偏好與安全邊界</span>
         <h1 class="page-title">設定</h1>
+      </div>
+      <div class="page-header-actions">
+        ${renderThemeQuickBtn()}
       </div>
     </header>
 
@@ -2122,7 +2249,6 @@ function renderSettingsPage() {
         <section class="section-block" aria-label="外觀模式設定">
           <div class="section-header">
             <h2 class="section-title">外觀模式</h2>
-            <span class="section-meta">自動記住</span>
           </div>
           <div class="settings-card">
             <div class="card-grid" data-count="2">
@@ -2133,10 +2259,8 @@ function renderSettingsPage() {
                 data-theme="light"
                 aria-pressed="${theme === 'light'}"
               >
-                <div class="choice-top">
-                  <span class="choice-title">清爽卡片版</span>
-                </div>
-                <span class="choice-desc">預設淺色，柔和浮雕風格。</span>
+                <span class="choice-title">清爽卡片版</span>
+                <span class="choice-desc">預設淺色，柔和簡潔。</span>
                 <span class="choice-state">${theme === 'light' ? '使用中' : '切換'}</span>
               </button>
 
@@ -2147,9 +2271,7 @@ function renderSettingsPage() {
                 data-theme="dark"
                 aria-pressed="${theme === 'dark'}"
               >
-                <div class="choice-top">
-                  <span class="choice-title">戰情室版</span>
-                </div>
+                <span class="choice-title">戰情室版</span>
                 <span class="choice-desc">深色模式，含本週忙碌圖表。</span>
                 <span class="choice-state">${theme === 'dark' ? '使用中' : '切換'}</span>
               </button>
@@ -2160,7 +2282,6 @@ function renderSettingsPage() {
         <section class="section-block" aria-label="清單顯示預設">
           <div class="section-header">
             <h2 class="section-title">清單預設格式</h2>
-            <span class="section-meta">預設區塊式</span>
           </div>
           <div class="settings-card">
             <div class="card-grid" data-count="2">
@@ -2171,10 +2292,8 @@ function renderSettingsPage() {
                 data-mode="card"
                 aria-pressed="${listMode === 'card'}"
               >
-                <div class="choice-top">
-                  <span class="choice-title">區塊式</span>
-                </div>
-                <span class="choice-desc">獨立卡片分色呈現。</span>
+                <span class="choice-title">區塊式</span>
+                <span class="choice-desc">時間軸與卡片分層。</span>
                 <span class="choice-state">${listMode === 'card' ? '使用中' : '切換'}</span>
               </button>
 
@@ -2185,9 +2304,7 @@ function renderSettingsPage() {
                 data-mode="list"
                 aria-pressed="${listMode === 'list'}"
               >
-                <div class="choice-top">
-                  <span class="choice-title">條列式</span>
-                </div>
+                <span class="choice-title">條列式</span>
                 <span class="choice-desc">精簡對齊，快速掃描。</span>
                 <span class="choice-state">${listMode === 'list' ? '使用中' : '切換'}</span>
               </button>
@@ -2241,7 +2358,6 @@ function renderSettingsPage() {
         <section class="section-block" aria-label="資料與安全邊界">
           <div class="section-header">
             <h2 class="section-title">資料與安全說明</h2>
-            <span class="section-meta">唯讀邊界</span>
           </div>
           <div class="settings-card">
             <div class="info-kv-list">
@@ -2256,10 +2372,6 @@ function renderSettingsPage() {
               <div class="info-kv-row">
                 <span class="info-kv-label">MSI 工作</span>
                 <span class="info-kv-value">永遠唯讀鎖定，無編輯入口</span>
-              </div>
-              <div class="info-kv-row">
-                <span class="info-kv-label">提醒方式</span>
-                <span class="info-kv-value">提醒交由 Google 日曆負責</span>
               </div>
               <div class="info-kv-row">
                 <span class="info-kv-label">離線與安裝</span>
@@ -2382,13 +2494,12 @@ function renderDetailSheet(allEvents) {
 }
 
 /* ==========================================================================
-   原生輕量動效：滑塊彈簧過渡 & 統計數字滾動（尊重 prefers-reduced-motion）
+   原生輕量動效：彈簧滑塊過渡 & 統計數字滾動
    ========================================================================== */
 
 function animateSpringSwitchers() {
   const reduced = prefersReducedMotion();
 
-  // 1. 頂部 今日 / 月曆 滑塊彈簧過渡
   const topSeg = document.getElementById('top-seg-switch');
   if (topSeg) {
     const thumb = topSeg.querySelector('.soft-seg-thumb');
@@ -2412,7 +2523,6 @@ function animateSpringSwitchers() {
     lastRenderedTopSegIdx = nextIdx;
   }
 
-  // 2. 清單 區塊式 / 條列式 滑塊彈簧過渡
   const viewToggles = document.querySelectorAll('.view-toggle');
   const nextListIdx = state.prefs.listMode === 'list' ? 1 : 0;
   viewToggles.forEach((vt) => {
@@ -2472,39 +2582,6 @@ function animateStatNumbers() {
     const rafId = requestAnimationFrame(step);
     statRafIds.push(rafId);
   });
-}
-
-/* ==========================================================================
-   下拉選單與圖表說明框夾邊定位
-   ========================================================================== */
-
-function positionOpenDropdown() {
-  if (!state.openDropdown) return;
-  const trigger = document.getElementById(`dropdown-trigger-${state.openDropdown}`);
-  const menu = document.getElementById(`dropdown-menu-${state.openDropdown}`);
-  if (!trigger || !menu) return;
-
-  const rect = trigger.getBoundingClientRect();
-  const margin = 16;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const desiredWidth = Math.max(rect.width, 210);
-  const clampedWidth = Math.min(desiredWidth, vw - margin * 2);
-
-  menu.style.width = `${clampedWidth}px`;
-  menu.style.left = '0px';
-  menu.style.top = '0px';
-
-  const menuHeight = menu.offsetHeight || 240;
-  let left = rect.left;
-  if (left + clampedWidth > vw - margin) left = vw - margin - clampedWidth;
-  if (left < margin) left = margin;
-
-  let top = rect.bottom + 6;
-  if (top + menuHeight > vh - 86) top = Math.max(margin, rect.top - menuHeight - 6);
-
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.top = `${Math.round(top)}px`;
 }
 
 function positionChartTooltip() {
@@ -2603,7 +2680,6 @@ function render({ preserveSearchFocus = false } = {}) {
     }
   }
 
-  if (state.openDropdown) requestAnimationFrame(positionOpenDropdown);
   if (state.activeChartDate) requestAnimationFrame(positionChartTooltip);
 }
 
@@ -2617,7 +2693,6 @@ function navigateToTab(nextTab) {
     shouldRollStats = true;
   }
   state.activeTab = nextTab;
-  state.openDropdown = null;
   state.activeChartDate = null;
   window.scrollTo({ top: 0, behavior: 'instant' });
   render();
@@ -2640,22 +2715,15 @@ document.addEventListener(
 window.addEventListener(
   'scroll',
   () => {
-    let changed = false;
     if (state.activeChartDate) {
       state.activeChartDate = null;
-      changed = true;
+      render();
     }
-    if (state.openDropdown) {
-      state.openDropdown = null;
-      changed = true;
-    }
-    if (changed) render();
   },
   { passive: true }
 );
 
 window.addEventListener('resize', () => {
-  if (state.openDropdown) positionOpenDropdown();
   if (state.activeChartDate) positionChartTooltip();
 });
 
@@ -2688,9 +2756,6 @@ document.addEventListener('keydown', (e) => {
     if (state.activeDetailEventId) {
       state.activeDetailEventId = null;
       render();
-    } else if (state.openDropdown) {
-      state.openDropdown = null;
-      render();
     } else if (state.activeChartDate) {
       state.activeChartDate = null;
       render();
@@ -2710,10 +2775,6 @@ document.addEventListener('click', (e) => {
 
   const actionEl = target.closest('[data-action]');
   if (!actionEl) {
-    if (state.openDropdown && !target.closest('.dropdown-menu')) {
-      state.openDropdown = null;
-      render();
-    }
     if (state.activeChartDate && !target.closest('#weekly-chart-card')) {
       state.activeChartDate = null;
       render();
@@ -2741,12 +2802,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  if (action === 'toggle-past-today') {
-    state.showPastToday = !state.showPastToday;
-    render();
-    return;
-  }
-
   if (action === 'toggle-past-search') {
     state.showPastSearch = !state.showPastSearch;
     render();
@@ -2764,7 +2819,6 @@ document.addEventListener('click', (e) => {
   }
 
   if (action === 'google-renew') {
-    // 使用者主動點擊重新登入：先以 prompt:'' 嘗試免跳同意頁續期，不觸發自動彈窗封鎖
     handleGoogleLogin({ preferSilent: true });
     return;
   }
@@ -2858,6 +2912,35 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'select-today-mini-date') {
+    const dateStr = actionEl.dataset.date;
+    if (!dateStr) return;
+    state.todayFocusDate = dateStr;
+    const { y, m } = parseDateParts(dateStr);
+    state.calendarYear = y;
+    state.calendarMonth = m - 1;
+    shouldRollStats = true;
+    render();
+    return;
+  }
+
+  if (action === 'jump-today-focus') {
+    const now = getRuntimeNow(state.dataMode);
+    state.todayFocusDate = now.date;
+    state.calendarYear = now.year;
+    state.calendarMonth = now.month - 1;
+    shouldRollStats = true;
+    render();
+    return;
+  }
+
+  if (action === 'select-today-source') {
+    state.todaySourceFilter = actionEl.dataset.value || 'all';
+    shouldRollStats = true;
+    render();
+    return;
+  }
+
   if (action === 'prev-month') {
     state.calendarMonth -= 1;
     if (state.calendarMonth < 0) {
@@ -2893,23 +2976,8 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  if (action === 'toggle-dropdown') {
-    const name = actionEl.dataset.dropdown;
-    state.openDropdown = state.openDropdown === name ? null : name;
-    render();
-    return;
-  }
-
   if (action === 'select-search-source') {
     state.searchSource = actionEl.dataset.value || 'all';
-    state.openDropdown = null;
-    render();
-    return;
-  }
-
-  if (action === 'select-search-range') {
-    state.searchRange = actionEl.dataset.value || 'all';
-    state.openDropdown = null;
     render();
     return;
   }
@@ -2930,10 +2998,11 @@ document.addEventListener('click', (e) => {
     state.prefs = structuredClone(DEFAULT_PREFS);
     state.searchQuery = '';
     state.searchSource = 'all';
-    state.searchRange = 'all';
+    state.todaySourceFilter = 'all';
     state.activeChartDate = null;
     const demoNow = getRuntimeNow('demo');
     state.selectedDate = demoNow.date;
+    state.todayFocusDate = demoNow.date;
     state.calendarYear = demoNow.year;
     state.calendarMonth = demoNow.month - 1;
     shouldRollStats = true;
@@ -2989,6 +3058,5 @@ function initServiceWorker() {
 }
 
 initServiceWorker();
-// 背景預載 GIS script（絕不自動開啟彈出視窗，確保點擊同步／登入時不觸發瀏覽器封鎖彈窗）
 preloadGoogleIdentityScript(APP_CONFIG);
 render();
