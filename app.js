@@ -740,7 +740,6 @@ async function syncGoogleCalendars({ keepExistingSelection = true } = {}) {
     });
 
     shouldRollStats = true;
-    showToast(`已同步 ${events.length} 筆行程`);
     return true;
   } catch (err) {
     if (err instanceof CalendarAuthError && err.code === 'AUTH_EXPIRED') {
@@ -1251,7 +1250,10 @@ function renderLightTimelineCard(analysis, now, focusDateStr, nextEventId) {
 /**
  * 淺色版極簡行程卡（搜尋頁＆月曆下方使用：純白圓角＋左色條＋來源色時間＋黑粗標題＋淺灰地點，沒地點不顯示）
  */
-function renderCleanEventCard(evt, { showDate = false, compactInline = false, isPast = false } = {}) {
+function renderCleanEventCard(
+  evt,
+  { showDate = false, compactInline = false, isPast = false, hideMergedBadge = false } = {}
+) {
   const ck = evt.primaryColorKey;
   const loc = cleanLocation(evt.location);
   const timeText = showDate
@@ -1272,10 +1274,10 @@ function renderCleanEventCard(evt, { showDate = false, compactInline = false, is
           <span class="cal-day-title">${escapeHtml(evt.title)}</span>
           ${loc ? `<span class="cal-day-loc">· ${escapeHtml(loc)}</span>` : ''}
         </div>
-        ${evt.isMerged || evt.hasConflict ? `
+        ${(evt.isMerged && !hideMergedBadge) || evt.hasConflict ? `
           <div class="corner-tags">
             ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
-            ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
+            ${evt.isMerged && !hideMergedBadge ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
           </div>
         ` : ''}
       </button>
@@ -1294,7 +1296,7 @@ function renderCleanEventCard(evt, { showDate = false, compactInline = false, is
         <span class="clean-card-time time-color-${ck}">${escapeHtml(timeText)}</span>
         <div class="corner-tags">
           ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
-          ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
+          ${evt.isMerged && !hideMergedBadge ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
           ${evt.isRecurring ? `<span class="mini-tag">週期</span>` : ''}
         </div>
       </div>
@@ -1394,7 +1396,10 @@ function buildMonthGridCells(allEvents, year, month, todayDateStr, activeDateStr
    深色戰情室專屬渲染元件（100% 保留原有深色戰情室視覺與功能不動）
    ========================================================================== */
 
-function renderDarkEventCard(evt, { showDate = false, inTimeline = false, isPast = false } = {}) {
+function renderDarkEventCard(
+  evt,
+  { showDate = false, inTimeline = false, isPast = false, hideMergedBadge = false } = {}
+) {
   const ck = evt.primaryColorKey;
   const classes = ['event-card', `tint-${ck}`];
   if (evt.hasConflict) classes.push('is-conflict');
@@ -1402,7 +1407,7 @@ function renderDarkEventCard(evt, { showDate = false, inTimeline = false, isPast
 
   const cornerTags = [];
   if (evt.hasConflict) cornerTags.push(`<span class="mini-tag is-conflict">撞期</span>`);
-  if (evt.isMerged) cornerTags.push(`<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>`);
+  if (evt.isMerged && !hideMergedBadge) cornerTags.push(`<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>`);
   if (evt.hasMsi) cornerTags.push(`<span class="mini-tag">唯讀鎖定</span>`);
   if (evt.isRecurring) cornerTags.push(`<span class="mini-tag">週期</span>`);
 
@@ -1467,7 +1472,7 @@ function renderDarkTimelineGapRow(gap) {
   `;
 }
 
-function renderCompactList(events, { showDate = false, now = null } = {}) {
+function renderCompactList(events, { showDate = false, now = null, hideMergedBadge = false } = {}) {
   return `
     <div class="compact-list">
       ${events
@@ -1495,7 +1500,7 @@ function renderCompactList(events, { showDate = false, now = null } = {}) {
                 <span class="compact-title">${escapeHtml(evt.title)}</span>
                 <div class="corner-tags">
                   ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
-                  ${evt.isMerged ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
+                  ${evt.isMerged && !hideMergedBadge ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
                 </div>
               </div>
               <div class="compact-sub">
@@ -2026,16 +2031,18 @@ function renderSearchPage(allEvents, now) {
   const renderGroup = (list, pastFlag) => {
     if (!list.length) return '';
     if (isDark) {
-      if (state.prefs.listMode === 'list') return renderCompactList(list, { showDate: true, now });
+      if (state.prefs.listMode === 'list') {
+        return renderCompactList(list, { showDate: true, now, hideMergedBadge: true });
+      }
       return `
         <div class="card-grid event-card-grid" data-count="${getCardGridCountAttr(list.length)}">
-          ${list.map((evt) => renderDarkEventCard(evt, { showDate: true, isPast: pastFlag })).join('')}
+          ${list.map((evt) => renderDarkEventCard(evt, { showDate: true, isPast: pastFlag, hideMergedBadge: true })).join('')}
         </div>
       `;
     }
     return `
       <div class="card-grid event-card-grid" data-count="${getCardGridCountAttr(list.length)}">
-        ${list.map((evt) => renderCleanEventCard(evt, { showDate: true, isPast: pastFlag })).join('')}
+        ${list.map((evt) => renderCleanEventCard(evt, { showDate: true, isPast: pastFlag, hideMergedBadge: true })).join('')}
       </div>
     `;
   };

@@ -28,18 +28,7 @@
     <!-- 主內容區 -->
     <main class="main-content" id="main-content" aria-live="polite"></main>
 
-    <!-- 右下角紅色圓形同步按鈕（淺色柔和版專用；唯讀同步，不新增行程） -->
-    <button
-      type="button"
-      class="sync-fab"
-      id="sync-fab"
-      data-action="fab-sync"
-      aria-label="同步 Google 日曆（唯讀）"
-    >
-      <span class="sync-fab-label" id="sync-fab-label">同步</span>
-    </button>
-
-    <!-- 固定底部導覽列：今日、月曆、搜尋、設定 -->
+    <!-- 固定底部導覽列：今日、月曆、搜尋、設定（淺色版右側並列紅色同步圓鈕，不壓內容文字） -->
     <nav class="bottom-nav" aria-label="主要導覽">
       <div class="bottom-nav-inner">
         <button
@@ -109,6 +98,17 @@
           <span class="nav-label">設定</span>
         </button>
       </div>
+
+      <!-- 紅色圓形同步按鈕（淺色柔和版專用；與底欄齊平並排，唯讀同步、不新增行程） -->
+      <button
+        type="button"
+        class="sync-fab"
+        id="sync-fab"
+        data-action="fab-sync"
+        aria-label="同步 Google 日曆（唯讀）"
+      >
+        <span class="sync-fab-label" id="sync-fab-label">同步</span>
+      </button>
     </nav>
 
     <!-- 行程唯讀詳情抽屜 -->

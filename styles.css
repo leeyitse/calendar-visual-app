@@ -248,7 +248,7 @@ a:focus-visible {
   width: 100%;
   max-width: var(--container-max);
   margin: 0 auto;
-  padding: 16px 16px calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 74px);
+  padding: 16px 16px calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 40px);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -260,7 +260,7 @@ html[data-theme="dark"] .main-content {
 
 @media (min-width: 1080px) {
   .main-content {
-    padding: 24px 32px calc(var(--nav-height) + 40px);
+    padding: 24px 32px calc(var(--nav-height) + 44px);
     gap: 20px;
   }
 }
@@ -1010,24 +1010,23 @@ html[data-theme="dark"] .search-input.is-big {
   overflow-wrap: break-word;
 }
 
-/* ---------- 右下角紅色圓形同步鈕（淺色版專用；唯讀同步） ---------- */
+/* ---------- 底部並排紅色圓形同步鈕（淺色版專用；與底欄齊平，不覆蓋上方文字） ---------- */
 .sync-fab {
-  position: fixed;
-  right: 18px;
-  bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 14px);
-  z-index: 45;
-  width: 54px;
-  height: 54px;
+  pointer-events: auto;
+  flex: 0 0 auto;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   border: none;
   background-color: var(--accent-red);
   color: #FFFFFF;
   font-size: 14px;
   font-weight: 800;
-  box-shadow: 0 4px 12px rgba(217, 56, 30, 0.28);
+  box-shadow: 0 4px 12px rgba(217, 56, 30, 0.26);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  white-space: nowrap;
 }
 
 .sync-fab[hidden],
@@ -1038,14 +1037,6 @@ html[data-theme="dark"] .sync-fab {
 .sync-fab:disabled {
   opacity: 0.72;
   cursor: wait;
-}
-
-@media (min-width: 960px) {
-  .sync-fab {
-    right: 28px;
-    bottom: 22px;
-    z-index: 48;
-  }
 }
 
 /* ---------- 頁首區塊（設定頁與深色版） ---------- */
@@ -1468,7 +1459,9 @@ html[data-theme="light"] .weekday-cell.is-weekend {
 html[data-theme="light"] .day-cell {
   background-color: transparent;
   border-radius: 12px;
-  gap: 4px;
+  min-height: 46px;
+  padding: 3px 2px;
+  gap: 3px;
 }
 
 .day-cell.is-outside { opacity: 0.36; }
@@ -1741,19 +1734,25 @@ html[data-theme="dark"] .switch-btn[aria-checked="true"] .switch-thumb { backgro
 html[data-theme="dark"] .empty-card { border-style: dashed; border-color: var(--border-control); border-radius: var(--radius-md); box-shadow: none; }
 .empty-title { margin: 0; font-size: 16px; font-weight: 800; color: var(--text-primary); }
 
-/* ---------- 固定底部導覽列（淺色懸浮膠囊列照附圖；深色維持原樣） ---------- */
+/* ---------- 固定底部導覽列（淺色懸浮膠囊列＋右側同步圓鈕齊平並排；深色維持原樣） ---------- */
 .bottom-nav {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
   z-index: 40;
-  padding: 6px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(to top, var(--bg-page) 74%, rgba(238, 242, 246, 0));
   pointer-events: none;
 }
 
 html[data-theme="dark"] .bottom-nav {
-  background-color: var(--bg-nav);
+  display: block;
+  background: var(--bg-nav);
   border-top: 1px solid var(--border-card);
   padding: 0 0 env(safe-area-inset-bottom, 0px);
   pointer-events: auto;
@@ -1761,10 +1760,10 @@ html[data-theme="dark"] .bottom-nav {
 
 .bottom-nav-inner {
   pointer-events: auto;
-  width: 100%;
-  max-width: 440px;
-  margin: 0 auto;
-  height: 58px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 396px;
+  height: 56px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
@@ -1777,7 +1776,9 @@ html[data-theme="dark"] .bottom-nav {
 }
 
 html[data-theme="dark"] .bottom-nav-inner {
+  width: 100%;
   max-width: 720px;
+  margin: 0 auto;
   height: var(--nav-height);
   border-radius: 0;
   background-color: transparent;
@@ -1859,6 +1860,9 @@ html[data-theme="dark"] .nav-label {
   .stat-value.is-text { font-size: 15px; }
   .source-capsule-row { gap: 6px; }
   .source-capsule { padding: 6px 12px; font-size: 13px; min-height: 36px; }
+  .bottom-nav { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); gap: 8px; }
+  .bottom-nav-inner { height: 52px; }
+  .sync-fab { width: 52px; height: 52px; font-size: 13px; }
 }
 
 /* ---------- 尊重系統減少動態偏好 ---------- */
