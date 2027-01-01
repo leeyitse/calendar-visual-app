@@ -348,6 +348,71 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
+/**
+ * 計算標題視覺字寬（中文字/全形=1、空白=0.35、半形英數=0.58），供長標題自動縮字級與防孤字使用
+ */
+function calcTitleDisplayLength(text) {
+  const str = String(text || '').trim();
+  let len = 0;
+  for (const ch of str) {
+    if (/[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch)) {
+      len += 1;
+    } else if (/\s/.test(ch)) {
+      len += 0.35;
+    } else {
+      len += 0.58;
+    }
+  }
+  return len;
+}
+
+function getTitleSizeClass(text, mdThreshold, lgThreshold) {
+  const w = calcTitleDisplayLength(text);
+  if (lgThreshold && w > lgThreshold) return ' is-len-lg';
+  if (mdThreshold && w > mdThreshold) return ' is-len-md';
+  return '';
+}
+
+/**
+ * 防止標題孤字換行（不截斷、不省略）：
+ * 將尾端至少 minTailChars 個實際文字/數字（含相連斜線/開括號）包為不可拆尾段，
+ * 搭配 CSS text-wrap: balance 確保多行時最後一行至少留 3 個字。
+ */
+function renderBalancedTitleHtml(text, minTailChars = 3) {
+  const raw = String(text || '');
+  const chars = Array.from(raw);
+  const isWordChar = (ch) => /[\p{L}\p{N}]/u.test(ch);
+  const totalWordChars = chars.filter(isWordChar).length;
+  if (totalWordChars <= minTailChars + 2) {
+    return escapeHtml(raw);
+  }
+
+  let idx = chars.length;
+  let counted = 0;
+  while (idx > 0 && counted < minTailChars) {
+    idx -= 1;
+    if (isWordChar(chars[idx])) counted += 1;
+  }
+
+  // 不從英數字單字中間拆開
+  while (idx > 0 && /[A-Za-z0-9]/.test(chars[idx]) && /[A-Za-z0-9]/.test(chars[idx - 1])) {
+    idx -= 1;
+  }
+
+  // 若切點前緊鄰斜線/連接符/開括號，一併併入尾段避免行尾留下孤立符號
+  while (idx > 0 && /[\/／・·\-–—:：「（(\[【]/.test(chars[idx - 1])) {
+    idx -= 1;
+  }
+
+  const head = chars.slice(0, idx).join('');
+  const tail = chars.slice(idx).join('');
+  if (!head.trim() || calcTitleDisplayLength(tail) > 6.5) {
+    return escapeHtml(raw);
+  }
+
+  return `${escapeHtml(head)}<span class="no-orphan">${escapeHtml(tail)}</span>`;
+}
+
 function getCardGridCountAttr(count) {
   if (count <= 1) return '1';
   if (count === 2) return '2';
@@ -1163,6 +1228,7 @@ function renderLightNextEventCard(nextEvent, now, isFutureDay) {
   const headline = isFutureDay
     ? `${formatShortDate(nextEvent.date)} ${formatStartDisplay(nextEvent)} ${nextEvent.title}`
     : `${formatStartDisplay(nextEvent)} ${nextEvent.title}`;
+  const headlineSizeCls = getTitleSizeClass(headline, 12, 18);
 
   return `
     <button
@@ -1176,7 +1242,7 @@ function renderLightNextEventCard(nextEvent, now, isFutureDay) {
         <span class="next-focus-kicker time-color-${ck}">下一場 · ${escapeHtml(nextEvent.primarySourceLabel)}</span>
         ${nextEvent.isMerged ? `<span class="mini-tag">已合併 ${nextEvent.sourceItems.length} 來源</span>` : ''}
       </div>
-      <h2 class="next-focus-headline">${escapeHtml(headline)}</h2>
+      <h2 class="next-focus-headline${headlineSizeCls}">${renderBalancedTitleHtml(headline)}</h2>
       ${subParts.length ? `<div class="next-focus-sub">${escapeHtml(subParts.join(' · '))}</div>` : ''}
     </button>
   `;
@@ -1222,6 +1288,8 @@ function renderLightTimelineCard(analysis, now, focusDateStr, nextEventId) {
         ? `<div class="tl-inline-gap">空檔 ${escapeHtml(gap.range)} · ${escapeHtml(formatGapFriendly(gap.minutes))}</div>`
         : '';
 
+      const titleSizeCls = getTitleSizeClass(evt.title, 10, 16);
+
       return `
         <div class="tl-entry">
           <button
@@ -1233,7 +1301,7 @@ function renderLightTimelineCard(analysis, now, focusDateStr, nextEventId) {
             <span class="tl-time time-color-${ck}">${escapeHtml(formatStartDisplay(evt))}</span>
             <span class="source-dot src-${ck}" aria-hidden="true"></span>
             <span class="tl-main">
-              <span class="tl-title">${escapeHtml(evt.title)}</span>
+              <span class="tl-title${titleSizeCls}">${renderBalancedTitleHtml(evt.title)}</span>
               ${loc ? `<span class="tl-loc">${escapeHtml(loc)}</span>` : ''}
             </span>
             ${stateBadge}
@@ -1261,6 +1329,7 @@ function renderCleanEventCard(
     : formatStartDisplay(evt);
 
   if (compactInline) {
+    const calTitleSizeCls = getTitleSizeClass(evt.title, 12, 18);
     return `
       <button
         type="button"
@@ -1271,7 +1340,7 @@ function renderCleanEventCard(
       >
         <div class="cal-day-line">
           <span class="cal-day-time time-color-${ck}">${escapeHtml(formatStartDisplay(evt))}</span>
-          <span class="cal-day-title">${escapeHtml(evt.title)}</span>
+          <span class="cal-day-title${calTitleSizeCls}">${renderBalancedTitleHtml(evt.title)}</span>
           ${loc ? `<span class="cal-day-loc">· ${escapeHtml(loc)}</span>` : ''}
         </div>
         ${(evt.isMerged && !hideMergedBadge) || evt.hasConflict ? `
@@ -1284,6 +1353,7 @@ function renderCleanEventCard(
     `;
   }
 
+  const cardTitleSizeCls = getTitleSizeClass(evt.title, 13, 20);
   return `
     <button
       type="button"
@@ -1300,7 +1370,7 @@ function renderCleanEventCard(
           ${evt.isRecurring ? `<span class="mini-tag">週期</span>` : ''}
         </div>
       </div>
-      <h3 class="clean-card-title">${escapeHtml(evt.title)}</h3>
+      <h3 class="clean-card-title${cardTitleSizeCls}">${renderBalancedTitleHtml(evt.title)}</h3>
       ${loc ? `<div class="clean-card-loc">${escapeHtml(loc)}</div>` : ''}
     </button>
   `;
@@ -1432,7 +1502,7 @@ function renderDarkEventCard(
         </div>
         ${cornerTags.length ? `<div class="corner-tags">${cornerTags.join('')}</div>` : ''}
       </div>
-      <h3 class="event-title">${escapeHtml(evt.title)}</h3>
+      <h3 class="event-title${getTitleSizeClass(evt.title, 13, 20)}">${renderBalancedTitleHtml(evt.title)}</h3>
       <div class="event-foot-row">
         ${loc ? `<span class="event-location">${escapeHtml(loc)}</span>` : '<span></span>'}
         <div class="src-inline-group">${renderSourceDotsInline(evt.sourceItems)}</div>
@@ -1497,7 +1567,7 @@ function renderCompactList(events, { showDate = false, now = null, hideMergedBad
             </div>
             <div class="compact-body">
               <div class="compact-head">
-                <span class="compact-title">${escapeHtml(evt.title)}</span>
+                <span class="compact-title${getTitleSizeClass(evt.title, 11, 17)}">${renderBalancedTitleHtml(evt.title)}</span>
                 <div class="corner-tags">
                   ${evt.hasConflict ? `<span class="mini-tag is-conflict">撞期</span>` : ''}
                   ${evt.isMerged && !hideMergedBadge ? `<span class="mini-tag">已合併 ${evt.sourceItems.length} 來源</span>` : ''}
@@ -1722,7 +1792,7 @@ function renderDarkTodayPage(allEvents, now) {
       >
         <span class="hero-kicker">${escapeHtml(heroCopy.kicker)}</span>
         <div class="hero-countdown-big">${escapeHtml(heroCopy.primary)}</div>
-        <h2 class="hero-title">${escapeHtml(nextEvent.title)}</h2>
+        <h2 class="hero-title${getTitleSizeClass(nextEvent.title, 12, 18)}">${renderBalancedTitleHtml(nextEvent.title)}</h2>
         <div class="hero-meta-line">${escapeHtml(metaParts.join(' · '))}</div>
         <div class="hero-footer">
           ${nextEvent.sourceItems
